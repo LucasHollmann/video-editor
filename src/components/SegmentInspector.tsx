@@ -1,5 +1,6 @@
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useRef, useState } from "react";
-import type { Asset, Segment, TextAlign, TextStyle, Transform } from "../types";
+import type { Asset, KeyframePreset, KeyframePresetConflict, Segment, TextAlign, TextStyle, Transform } from "../types";
+import { KeyframePresetModal } from "./KeyframePresetModal";
 
 interface Props {
   segment: Segment | null;
@@ -24,6 +25,11 @@ interface Props {
   onSelectKeyframe: (keyframeId: string | null) => void;
   onChangeKeyframeTime: (keyframeId: string, time: number) => void;
   onDeleteKeyframe: (keyframeId: string) => void;
+  keyframePresets: KeyframePreset[];
+  onSaveKeyframePreset: () => void;
+  onApplyKeyframePreset: (presetId: string) => void;
+  onDeleteKeyframePreset: (presetId: string) => void;
+  getKeyframePresetConflicts: (presetId: string) => KeyframePresetConflict[];
   onDuplicate: (id: string) => void;
   onClose: () => void;
 }
@@ -60,10 +66,16 @@ export function SegmentInspector({
   onSelectKeyframe,
   onChangeKeyframeTime,
   onDeleteKeyframe,
+  keyframePresets,
+  onSaveKeyframePreset,
+  onApplyKeyframePreset,
+  onDeleteKeyframePreset,
+  getKeyframePresetConflicts,
   onDuplicate,
   onClose,
 }: Props) {
   const [scaleOpen, setScaleOpen] = useState(false);
+  const [presetModalOpen, setPresetModalOpen] = useState(false);
   const timelineRef = useRef<HTMLDivElement>(null);
   const scrubbingRef = useRef(false);
 
@@ -240,7 +252,9 @@ export function SegmentInspector({
             {activeKeyframe && (
               <>
                 {numberField("Tempo do keyframe (s)", activeKeyframe.time, (v) => onChangeKeyframeTime(activeKeyframe.id, v), 0.1)}
-                <button onClick={() => onDeleteKeyframe(activeKeyframe.id)}>Remover keyframe</button>
+                <button className="inspector-button" onClick={() => onDeleteKeyframe(activeKeyframe.id)}>
+                  Remover keyframe
+                </button>
               </>
             )}
           </div>
@@ -249,6 +263,40 @@ export function SegmentInspector({
               ? `Editando o keyframe em ${activeKeyframe.time.toFixed(2)}s — as seções abaixo alteram esse ponto.`
               : "Nenhum keyframe selecionado — as seções abaixo alteram os valores base do segmento."}
           </span>
+
+          <div className="inspector-section-title keyframe-presets-title">Presets de keyframes</div>
+          <div className="inspector-row">
+            <button
+              className="inspector-button"
+              onClick={onSaveKeyframePreset}
+              disabled={segment.keyframes.length === 0}
+              title="Salva o movimento (diferenças entre os keyframes) deste segmento como um preset reutilizável"
+            >
+              Salvar keyframes como preset
+            </button>
+            <button
+              className="inspector-button"
+              onClick={() => setPresetModalOpen(true)}
+              disabled={keyframePresets.length === 0}
+              title="Escolhe um preset salvo para aplicar neste segmento"
+            >
+              Aplicar preset...
+            </button>
+          </div>
+          <span className="inspector-hint">
+            Um preset guarda a diferença entre os keyframes (ex.: +20px em X), não a posição absoluta — ao aplicar em outro
+            segmento, o movimento parte de onde esse segmento já está. Campos que não se aplicam ao tipo do segmento (ex.:
+            volume numa imagem) são ignorados.
+          </span>
+          {presetModalOpen && (
+            <KeyframePresetModal
+              presets={keyframePresets}
+              getConflicts={getKeyframePresetConflicts}
+              onApply={onApplyKeyframePreset}
+              onDelete={onDeleteKeyframePreset}
+              onClose={() => setPresetModalOpen(false)}
+            />
+          )}
         </div>
       )}
 

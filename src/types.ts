@@ -183,6 +183,134 @@ export function segmentLocalTime(segment: Segment, globalTime: number): number {
   return Math.min(Math.max(globalTime - segment.start, 0), segmentDuration(segment));
 }
 
+// A reusable animation pattern captured from one segment's keyframes. Each step
+// stores the *delta* from the previous point (the segment's base transform/volume
+// for the first step, the previous keyframe for the rest) instead of absolute
+// values, so applying the same preset to a segment starting at a different
+// position/size/volume reproduces the same relative motion.
+export interface KeyframePresetStep {
+  time: number; // local time (seconds), as authored on the source segment
+  dx: number;
+  dy: number;
+  dwidth: number;
+  dheight: number;
+  dopacity: number;
+  drotation: number;
+  dvolume: number;
+}
+
+export interface KeyframePreset {
+  id: string;
+  name: string;
+  steps: KeyframePresetStep[];
+}
+
+// Returns null when the segment has no keyframes to capture a pattern from.
+export function buildKeyframePreset(segment: Segment, name: string): KeyframePreset | null {
+  if (segment.keyframes.length === 0) return null;
+  const sorted = [...segment.keyframes].sort((a, b) => a.time - b.time);
+  let prevX = segment.transform.x;
+  let prevY = segment.transform.y;
+  let prevWidth = segment.transform.width;
+  let prevHeight = segment.transform.height;
+  let prevOpacity = segment.transform.opacity;
+  let prevRotation = segment.transform.rotation;
+  let prevVolume = segment.volume;
+  const steps: KeyframePresetStep[] = sorted.map((k) => {
+    const step: KeyframePresetStep = {
+      time: k.time,
+      dx: k.x - prevX,
+      dy: k.y - prevY,
+      dwidth: k.width - prevWidth,
+      dheight: k.height - prevHeight,
+      dopacity: k.opacity - prevOpacity,
+      drotation: k.rotation - prevRotation,
+      dvolume: k.volume - prevVolume,
+    };
+    prevX = k.x;
+    prevY = k.y;
+    prevWidth = k.width;
+    prevHeight = k.height;
+    prevOpacity = k.opacity;
+    prevRotation = k.rotation;
+    prevVolume = k.volume;
+    return step;
+  });
+  return { id: crypto.randomUUID(), name, steps };
+}
+
+// Reconstructs absolute keyframes for `segment` by walking the preset's deltas
+// cumulatively from the segment's own base transform/volume. Fields a target
+// kind doesn't use (e.g. volume on an image, rotation on text) are still carried
+// on the resulting keyframe for type uniformity, but are never read by the UI
+// or the exporter for that kind — so applying any preset to any segment kind is
+// always safe, automatically ignoring whatever doesn't apply.
+export function applyKeyframePreset(segment: Segment, preset: KeyframePreset): TransformKeyframe[] {
+  const duration = Math.max(segmentDuration(segment), 0);
+  let x = segment.transform.x;
+  let y = segment.transform.y;
+  let width = segment.transform.width;
+  let height = segment.transform.height;
+  let opacity = segment.transform.opacity;
+  let rotation = segment.transform.rotation;
+  let volume = segment.volume;
+  const raw = preset.steps.map((step) => {
+    x += step.dx;
+    y += step.dy;
+    width += step.dwidth;
+    height += step.dheight;
+    opacity += step.dopacity;
+    rotation += step.drotation;
+    volume += step.dvolume;
+    return {
+      id: crypto.randomUUID(),
+      time: Math.min(Math.max(step.time, 0), duration),
+      x,
+      y,
+      width: Math.max(2, width),
+      height: Math.max(2, height),
+      opacity: Math.min(1, Math.max(0, opacity)),
+      rotation,
+      volume: Math.min(1, Math.max(0, volume)),
+    };
+  });
+  // Clamping to a shorter target's duration can make several originally
+  // distinct times collapse onto the same instant (e.g. every step past a much
+  // shorter clip's end all clamp to `duration`). Keep only the last of each
+  // run — its cumulative values already fold in every step before it — so two
+  // keyframes never end up stacked at the exact same time.
+  return raw.filter((k, i) => i === raw.length - 1 || raw[i + 1].time !== k.time);
+}
+
+// Two keyframes this close together (in seconds) are treated as the same
+// instant for preset conflicts — matches the app's frame step at 30fps, since
+// finer distinctions aren't something the UI lets a user place deliberately.
+export const KEYFRAME_CONFLICT_EPSILON = 1 / 30;
+
+export interface KeyframePresetConflict {
+  existingKeyframeId: string;
+  time: number;
+}
+
+// Applies a preset by merging its derived keyframes into the segment's existing
+// ones: an existing keyframe whose time nearly coincides with an incoming one is
+// replaced by it (two keyframes at ~the same instant would make the animation's
+// value there ambiguous), while every other existing keyframe is kept untouched.
+export function mergeKeyframePreset(
+  segment: Segment,
+  preset: KeyframePreset,
+): { keyframes: TransformKeyframe[]; conflicts: KeyframePresetConflict[] } {
+  const incoming = applyKeyframePreset(segment, preset);
+  const conflicts: KeyframePresetConflict[] = [];
+  const kept = segment.keyframes.filter((existing) => {
+    const hit = incoming.some((inc) => Math.abs(inc.time - existing.time) < KEYFRAME_CONFLICT_EPSILON);
+    if (hit) conflicts.push({ existingKeyframeId: existing.id, time: existing.time });
+    return !hit;
+  });
+  const keyframes = [...kept, ...incoming].sort((a, b) => a.time - b.time);
+  return { keyframes, conflicts };
+}
+
 export function trackDuration(track: Track): number {
   return track.segments.reduce((max, s) => Math.max(max, segmentEnd(s)), 0);
 }

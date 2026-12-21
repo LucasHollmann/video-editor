@@ -56,6 +56,7 @@ type Action =
   | { type: "SELECT_KEYFRAME"; id: string | null }
   | { type: "UPDATE_KEYFRAME"; id: string; keyframeId: string; patch: Partial<Omit<TransformKeyframe, "id">> }
   | { type: "DELETE_KEYFRAME"; id: string; keyframeId: string }
+  | { type: "SET_KEYFRAMES"; id: string; keyframes: TransformKeyframe[] }
   | { type: "SET_PLAYHEAD"; time: number; fromPlayback?: boolean };
 
 const MIN_SEGMENT_LENGTH = 0.1;
@@ -451,6 +452,14 @@ function reducer(state: EditorState, action: Action): EditorState {
         tracks,
         selectedKeyframeId: state.selectedKeyframeId === action.keyframeId ? null : state.selectedKeyframeId,
       };
+    }
+
+    case "SET_KEYFRAMES": {
+      const tracks = state.tracks.map((t) => ({
+        ...t,
+        segments: t.segments.map((s) => (s.id === action.id ? { ...s, keyframes: action.keyframes } : s)),
+      }));
+      return { ...state, tracks, selectedKeyframeId: null };
     }
 
     case "SET_PLAYHEAD":

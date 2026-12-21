@@ -581,6 +581,157 @@ body {
   background: #4a4b4e;
 }
 
+.keyframe-presets-title {
+  margin-top: 10px;
+}
+
+.keyframe-preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.keyframe-preset-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #2a2b2e;
+  border: 1px solid #3a3b3e;
+  border-radius: 4px;
+  padding: 4px 6px 4px 10px;
+}
+
+.keyframe-preset-name {
+  flex: 1;
+  font-size: 12px;
+  color: #e6e6e6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.keyframe-preset-item button {
+  background: #3a3b3e;
+  color: #e6e6e6;
+  border: 1px solid #4a4b4e;
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.keyframe-preset-item button:hover {
+  background: #4a4b4e;
+}
+
+.keyframe-preset-delete {
+  color: #e68a8a;
+}
+
+.keyframe-preset-steps {
+  font-size: 11px;
+  color: #8a8b90;
+  white-space: nowrap;
+}
+
+/* Generic secondary button for inspector rows that aren't covered by a more
+   specific selector (quick-actions, opacity-row, scale-to-canvas, etc). */
+.inspector-button {
+  background: #3a3b3e;
+  color: #e6e6e6;
+  border: 1px solid #4a4b4e;
+  border-radius: 4px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.inspector-button:hover:not(:disabled) {
+  background: #4a4b4e;
+}
+
+.inspector-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* --- Modal --- */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+}
+
+.modal-card {
+  width: 360px;
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 80px);
+  background: #2a2b2e;
+  border: 1px solid #4a4b4e;
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid #3a3b3e;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e6e6e6;
+}
+
+.modal-close {
+  background: transparent;
+  border: none;
+  color: #a6a6a6;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.modal-close:hover {
+  color: #e6e6e6;
+}
+
+.modal-body {
+  padding: 12px 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.modal-warning {
+  margin: 0;
+  font-size: 13px;
+  color: #e6c86a;
+  line-height: 1.5;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.modal-confirm {
+  background: #2f6fed !important;
+  border-color: #2f6fed !important;
+  color: white;
+}
+
 .inspector-collapse-toggle {
   align-self: flex-start;
   background: none;

@@ -12,6 +12,7 @@ import { ProjectSetup } from "./components/ProjectSetup";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { Toasts, type ToastItem, type ToastKind } from "./components/Toasts";
 import { useEditorState } from "./useEditorState";
+import { useKeyframePresets } from "./useKeyframePresets";
 import {
   DEFAULT_IMAGE_DURATION,
   IMAGE_MAX_DURATION,
@@ -28,6 +29,7 @@ import {
   findSegmentAtTime,
   findSegmentTrack,
   fullFrameTransform,
+  mergeKeyframePreset,
   resolveTransform,
   resolveVolume,
   segmentDuration,
@@ -82,6 +84,7 @@ function normalizeTrack(raw: unknown): Track {
 
 export default function App() {
   const { state, dispatch, undo, redo, canUndo, canRedo } = useEditorState();
+  const { presets: keyframePresets, savePreset: saveKeyframePreset, deletePreset: deleteKeyframePreset } = useKeyframePresets();
   const [isPlaying, setIsPlaying] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
@@ -463,6 +466,41 @@ export default function App() {
     dispatch({ type: "DELETE_KEYFRAME", id: selectedSegment.id, keyframeId });
   }
 
+  function handleSaveKeyframePreset() {
+    if (!selectedSegment || selectedSegment.keyframes.length === 0) {
+      pushToast("Adicione ao menos um keyframe antes de salvar um preset.", "error");
+      return;
+    }
+    const name = window.prompt("Nome do preset de keyframes:", "")?.trim();
+    if (!name) return;
+    const preset = saveKeyframePreset(name, selectedSegment);
+    if (preset) pushToast(`Preset "${preset.name}" salvo.`, "success");
+  }
+
+  function getKeyframePresetConflicts(presetId: string) {
+    const preset = keyframePresets.find((p) => p.id === presetId);
+    if (!selectedSegment || !preset) return [];
+    return mergeKeyframePreset(selectedSegment, preset).conflicts;
+  }
+
+  function handleApplyKeyframePreset(presetId: string) {
+    if (!selectedSegment) return;
+    const preset = keyframePresets.find((p) => p.id === presetId);
+    if (!preset) return;
+    const { keyframes, conflicts } = mergeKeyframePreset(selectedSegment, preset);
+    dispatch({ type: "SET_KEYFRAMES", id: selectedSegment.id, keyframes });
+    pushToast(
+      conflicts.length > 0
+        ? `Preset "${preset.name}" aplicado (${conflicts.length} keyframe(s) substituído(s)).`
+        : `Preset "${preset.name}" aplicado.`,
+      "success",
+    );
+  }
+
+  function handleDeleteKeyframePreset(presetId: string) {
+    deleteKeyframePreset(presetId);
+  }
+
   function handleCloseInspector() {
     dispatch({ type: "SELECT_SEGMENT", id: null });
   }
@@ -592,6 +630,9 @@ export default function App() {
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      // A modal (e.g. the keyframe preset picker) owns input while it's open —
+      // global shortcuts like Ctrl+S or Delete shouldn't fire behind it.
+      if (document.querySelector(".modal-overlay")) return;
       const mod = e.ctrlKey || e.metaKey;
 
       if (mod && (e.key === "z" || e.key === "Z")) {
@@ -736,6 +777,11 @@ export default function App() {
               onSelectKeyframe={handleSelectKeyframe}
               onChangeKeyframeTime={handleChangeKeyframeTime}
               onDeleteKeyframe={handleDeleteKeyframe}
+              keyframePresets={keyframePresets}
+              onSaveKeyframePreset={handleSaveKeyframePreset}
+              onApplyKeyframePreset={handleApplyKeyframePreset}
+              getKeyframePresetConflicts={getKeyframePresetConflicts}
+              onDeleteKeyframePreset={handleDeleteKeyframePreset}
               onDuplicate={handleDuplicate}
               onClose={handleCloseInspector}
             />
