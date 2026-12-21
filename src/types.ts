@@ -1,5 +1,41 @@
 export type AssetKind = "video" | "image" | "audio";
 
+// A segment can be one of the asset kinds, or "text": a generated title/caption
+// overlay with no backing file in the asset library.
+export type SegmentKind = AssetKind | "text";
+
+export type TextAlign = "left" | "center" | "right";
+
+// Static styling for a text segment. Unlike the transform, this is never
+// keyframed — only position/size/opacity/rotation (via the shared Transform
+// system) animate; content/look stay constant across the segment.
+export interface TextStyle {
+  content: string;
+  color: string; // CSS color, e.g. "#ffffff"
+  fontSize: number; // in project-pixel units, same space as Transform.width
+  align: TextAlign;
+  backgroundColor: string; // CSS color, or "transparent"
+}
+
+export function defaultTextStyle(): TextStyle {
+  return { content: "Texto", color: "#ffffff", fontSize: 64, align: "center", backgroundColor: "transparent" };
+}
+
+// A centered box sized relative to the project resolution, roomy enough for a
+// couple of lines at the default font size.
+export function defaultTextTransform(projectWidth: number, projectHeight: number): Transform {
+  const width = Math.round(projectWidth * 0.7);
+  const height = Math.round(projectHeight * 0.25);
+  return {
+    x: Math.round((projectWidth - width) / 2),
+    y: Math.round((projectHeight - height) / 2),
+    width,
+    height,
+    opacity: 1,
+    rotation: 0,
+  };
+}
+
 // A file the user imported. Lives in the project's library independently of
 // whatever segments on the timeline reference it (an asset can back zero, one,
 // or many segments).
@@ -64,24 +100,29 @@ export interface SizeMode {
   scaleAxes: { width: boolean; height: boolean };
 }
 
-// One item placed on a track's timeline, referencing an asset by id.
+// One item placed on a track's timeline, referencing an asset by id. A text
+// segment still carries an assetId (unused, matches no real Asset) so every
+// other code path that keys off assetId keeps working unmodified.
 export interface Segment {
   id: string;
   assetId: string;
-  kind: AssetKind;
+  kind: SegmentKind;
   start: number; // absolute position on the track, seconds
   inPoint: number; // trim within the asset's own source
   outPoint: number;
-  transform: Transform; // meaningful for video/image
+  transform: Transform; // meaningful for video/image/text
   sizeMode: SizeMode; // meaningful for video/image
   keyframes: TransformKeyframe[];
   volume: number; // 0..1, meaningful for video/audio
+  text?: TextStyle; // present only when kind === "text"
 }
 
 export interface Track {
   id: string;
   name: string;
   segments: Segment[];
+  muted: boolean;
+  solo: boolean;
 }
 
 export function fullFrameTransform(projectWidth: number, projectHeight: number): Transform {
@@ -191,6 +232,13 @@ export function findFreeStart(segments: Segment[], desiredStart: number, duratio
 
 export function findSegmentTrack(tracks: Track[], segmentId: string): Track | null {
   return tracks.find((t) => t.segments.some((s) => s.id === segmentId)) ?? null;
+}
+
+// A track is audible if nothing is soloed and it isn't muted, or if it is
+// itself one of the soloed tracks (solo overrides every other track's mute).
+export function trackAudible(tracks: Track[], track: Track): boolean {
+  const anySolo = tracks.some((t) => t.solo);
+  return anySolo ? track.solo : !track.muted;
 }
 
 function keyframeTransform(k: TransformKeyframe): Transform {

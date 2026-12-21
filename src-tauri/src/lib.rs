@@ -1,11 +1,22 @@
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
+use tauri::Emitter;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct VideoInfo {
     pub duration: f64,
     pub width: u32,
     pub height: u32,
+}
+
+#[derive(Clone, Serialize)]
+struct ExportProgress {
+    percent: f64,
+    #[serde(rename = "outTimeSeconds")]
+    out_time_seconds: f64,
+    #[serde(rename = "totalSeconds")]
+    total_seconds: f64,
 }
 
 fn default_rotation() -> f64 {
@@ -43,6 +54,16 @@ fn default_volume() -> f64 {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TextExport {
+    pub content: String,
+    pub color: String,
+    pub font_size: f64,
+    pub align: String,
+    pub background_color: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClipExport {
     pub kind: String,
     pub source_path: String,
@@ -54,6 +75,8 @@ pub struct ClipExport {
     pub keyframes: Vec<TransformKeyframeExport>,
     #[serde(default = "default_volume")]
     pub volume: f64,
+    #[serde(default)]
+    pub text: Option<TextExport>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,10 +149,48 @@ fn probe_media(path: String) -> Result<VideoInfo, String> {
     })
 }
 
+#[tauri::command]
+fn write_text_file(path: String, contents: String) -> Result<(), String> {
+    std::fs::write(&path, contents).map_err(|e| format!("falha ao salvar {}: {}", path, e))
+}
+
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("falha ao abrir {}: {}", path, e))
+}
+
 struct PlacedClip<'a> {
     clip: &'a ClipExport,
     start: f64,
     duration: f64,
+}
+
+// ffmpeg filtergraph syntax treats `:` as an option separator and `\` as an
+// escape character; both appear in ordinary Windows paths (`C:\Users\...`).
+// Forward slashes are accepted in path components on every platform ffmpeg
+// runs on, so swapping them out sidesteps backslash-escaping entirely, leaving
+// only the drive-letter colon to escape.
+fn escape_ffmpeg_path(path: &str) -> String {
+    path.replace('\\', "/").replace(':', "\\:")
+}
+
+// drawtext (and the filter graph as a whole) needs a real font file path, not
+// just a family name: most ffmpeg builds have libfreetype but not fontconfig,
+// so `font=` by family name is not reliable across builds, while `fontfile=`
+// always works. Tries a handful of common system font locations per platform.
+fn find_system_font() -> Option<String> {
+    const CANDIDATES: &[&str] = &[
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ];
+    CANDIDATES
+        .iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .map(|s| s.to_string())
 }
 
 fn even_dim(v: f64) -> i64 {
@@ -192,6 +253,7 @@ fn position_axis_expr(keyframes: &[(f64, f64)], global_start: f64, fallback: f64
 
 #[tauri::command]
 fn export_timeline(
+    app: tauri::AppHandle,
     tracks: Vec<TrackExport>,
     output_path: String,
     canvas_width: u32,
@@ -228,12 +290,95 @@ fn export_timeline(
     let mut filter_parts: Vec<String> = Vec::new();
     let mut audio_labels: Vec<String> = Vec::new();
     let mut video_label = "0:v".to_string();
+    let mut text_temp_files: Vec<std::path::PathBuf> = Vec::new();
+    // Text clips contribute no ffmpeg `-i` input (they're drawn directly onto
+    // the composited video), so the input index must be tracked separately
+    // from the clip's position in `placed`.
+    let mut next_input_index: usize = 1;
 
     for (i, pc) in placed.iter().enumerate() {
         let clip = pc.clip;
-        let input_index = i + 1;
         let start = pc.start.max(0.0);
         let end = start + pc.duration;
+
+        if clip.kind == "text" {
+            let Some(text) = &clip.text else { continue };
+            let Some(font) = find_system_font() else {
+                return Err("Nenhuma fonte encontrada no sistema para renderizar texto.".into());
+            };
+            let font_escaped = escape_ffmpeg_path(&font);
+
+            let x_keyframes: Vec<(f64, f64)> = clip.keyframes.iter().map(|k| (k.time, k.x)).collect();
+            let y_keyframes: Vec<(f64, f64)> = clip.keyframes.iter().map(|k| (k.time, k.y)).collect();
+            let width_keyframes: Vec<(f64, f64)> = clip.keyframes.iter().map(|k| (k.time, k.width)).collect();
+            let height_keyframes: Vec<(f64, f64)> = clip.keyframes.iter().map(|k| (k.time, k.height)).collect();
+            let opacity_keyframes: Vec<(f64, f64)> = clip.keyframes.iter().map(|k| (k.time, k.opacity)).collect();
+
+            let x_expr = position_axis_expr(&x_keyframes, start, clip.transform.x);
+            let y_expr = position_axis_expr(&y_keyframes, start, clip.transform.y);
+            let w_expr = position_axis_expr(&width_keyframes, start, clip.transform.width);
+            let h_expr = position_axis_expr(&height_keyframes, start, clip.transform.height);
+            let opacity_expr = position_axis_expr(&opacity_keyframes, start, clip.transform.opacity);
+            let alpha_part = format!("alpha='clip(({}),0,1)'", opacity_expr);
+
+            let box_part = if text.background_color.trim().is_empty()
+                || text.background_color.trim().eq_ignore_ascii_case("transparent")
+            {
+                "box=0".to_string()
+            } else {
+                format!("box=1:boxcolor={}", text.background_color)
+            };
+
+            // No native word-wrap: each manual line (from the user's own line
+            // breaks) becomes its own chained drawtext filter — rendering one
+            // filter per embedded "\n" in a single textfile instead draws a
+            // stray glyph for the newline character itself on some builds.
+            let lines: Vec<&str> = text.content.split('\n').collect();
+            let line_height = text.font_size * 1.3;
+            let block_height = line_height * lines.len() as f64;
+
+            for (li, line) in lines.iter().enumerate() {
+                let tmp_path = std::env::temp_dir().join(format!("ved_text_{}_{}.txt", i, li));
+                std::fs::write(&tmp_path, line).map_err(|e| format!("falha ao preparar texto: {}", e))?;
+                let text_file_escaped = escape_ffmpeg_path(&tmp_path.to_string_lossy());
+                text_temp_files.push(tmp_path);
+
+                let final_x = match text.align.as_str() {
+                    "left" => format!("(({}))", x_expr),
+                    "right" => format!("((({})+({}))-text_w)", x_expr, w_expr),
+                    _ => format!("((({})+(({})-text_w)/2))", x_expr, w_expr),
+                };
+                let final_y = format!(
+                    "((({})+(({})-{:.3})/2)+{:.3})",
+                    y_expr,
+                    h_expr,
+                    block_height,
+                    li as f64 * line_height
+                );
+
+                let out_label = format!("ov{}_{}", i, li);
+                filter_parts.push(format!(
+                    "[{}]drawtext=fontfile='{}':textfile='{}':fontcolor={}:fontsize={}:{}:{}:x='{}':y='{}':enable='between(t,{:.3},{:.3})'[{}]",
+                    video_label,
+                    font_escaped,
+                    text_file_escaped,
+                    text.color,
+                    text.font_size.round().max(1.0) as i64,
+                    box_part,
+                    alpha_part,
+                    final_x,
+                    final_y,
+                    start,
+                    end,
+                    out_label
+                ));
+                video_label = out_label;
+            }
+            continue;
+        }
+
+        let input_index = next_input_index;
+        next_input_index += 1;
 
         if clip.kind == "image" {
             args.push("-loop".into());
@@ -407,18 +552,65 @@ fn export_timeline(
     }
     args.push("-t".into());
     args.push(format!("{:.3}", total_duration));
+    args.push("-nostats".into());
+    args.push("-progress".into());
+    args.push("pipe:1".into());
     args.push(output_path);
 
-    let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let output = run_command("ffmpeg", &args_refs)?;
+    let result = run_ffmpeg_with_progress(&args, total_duration, &app);
+    for path in &text_temp_files {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
 
-    if !output.status.success() {
-        return Err(format!(
-            "ffmpeg failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
+// Runs ffmpeg as a child process, streaming `-progress pipe:1` key=value lines
+// from stdout as `export-progress` events while stderr (ffmpeg's own log, used
+// only for the error message on failure) is drained concurrently so neither
+// pipe's buffer fills up and stalls the process.
+fn run_ffmpeg_with_progress(args: &[String], total_duration: f64, app: &tauri::AppHandle) -> Result<(), String> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(args);
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    hide_console(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| format!("failed to run ffmpeg: {}", e))?;
+
+    let stdout = child.stdout.take().expect("stdout was piped");
+    let app_for_progress = app.clone();
+    let progress_thread = std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(Ok(us)) = line.strip_prefix("out_time_ms=").map(|rest| rest.trim().parse::<i64>()) {
+                let seconds = (us.max(0) as f64) / 1_000_000.0;
+                let percent = if total_duration > 0.0 {
+                    (seconds / total_duration * 100.0).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+                let _ = app_for_progress.emit(
+                    "export-progress",
+                    ExportProgress { percent, out_time_seconds: seconds, total_seconds: total_duration },
+                );
+            }
+        }
+    });
+
+    let mut stderr_output = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut stderr_output);
     }
 
+    let status = child.wait().map_err(|e| format!("ffmpeg wait failed: {}", e))?;
+    let _ = progress_thread.join();
+
+    if !status.success() {
+        return Err(format!("ffmpeg failed: {}", stderr_output));
+    }
+    let _ = app.emit(
+        "export-progress",
+        ExportProgress { percent: 100.0, out_time_seconds: total_duration, total_seconds: total_duration },
+    );
     Ok(())
 }
 
@@ -427,7 +619,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![probe_media, export_timeline])
+        .invoke_handler(tauri::generate_handler![
+            probe_media,
+            export_timeline,
+            write_text_file,
+            read_text_file
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

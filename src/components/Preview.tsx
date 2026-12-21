@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   type Asset,
@@ -8,6 +8,7 @@ import {
   resolveTransform,
   resolveVolume,
   totalDuration,
+  trackAudible,
 } from "../types";
 
 interface Props {
@@ -30,9 +31,11 @@ interface LayerProps {
   zIndex: number;
   projectWidth: number;
   projectHeight: number;
+  audible: boolean;
+  canvasScale: number;
 }
 
-function Layer({ at, asset, isPlaying, seekVersion, zIndex, projectWidth, projectHeight }: LayerProps) {
+function Layer({ at, asset, isPlaying, seekVersion, zIndex, projectWidth, projectHeight, audible, canvasScale }: LayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const loadedSrcRef = useRef<string | null>(null);
@@ -73,7 +76,7 @@ function Layer({ at, asset, isPlaying, seekVersion, zIndex, projectWidth, projec
     else mediaEl.pause();
   }, [isPlaying, kind]);
 
-  const resolvedVolume = at ? resolveVolume(at.segment, at.localTime) : 1;
+  const resolvedVolume = (at ? resolveVolume(at.segment, at.localTime) : 1) * (audible ? 1 : 0);
 
   useEffect(() => {
     const mediaEl = kind === "video" ? videoRef.current : kind === "audio" ? audioRef.current : null;
@@ -94,12 +97,28 @@ function Layer({ at, asset, isPlaying, seekVersion, zIndex, projectWidth, projec
     : undefined;
 
   const showVideo = kind === "video";
+  const text = at?.segment.text;
 
   return (
     <>
       <video ref={videoRef} className="preview-layer" style={{ ...style, display: showVideo ? "block" : "none" }} />
       <audio ref={audioRef} style={{ display: "none" }} />
       {at && asset && kind === "image" && <img src={convertFileSrc(asset.sourcePath)} className="preview-layer" style={style} />}
+      {at && kind === "text" && text && (
+        <div className="preview-layer preview-text-layer" style={style}>
+          <div
+            className="preview-text-content"
+            style={{
+              color: text.color,
+              fontSize: `${Math.max(1, text.fontSize * canvasScale)}px`,
+              textAlign: text.align,
+              backgroundColor: text.backgroundColor,
+            }}
+          >
+            {text.content}
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -119,8 +138,25 @@ export function Preview({
   const lastFrameRef = useRef<number | null>(null);
   const playheadRef = useRef(playhead);
   playheadRef.current = playhead;
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const [canvasScale, setCanvasScale] = useState(1);
 
   const duration = totalDuration(tracks);
+
+  // Text font size is authored in project-pixel units (like Transform.width);
+  // translating that to real on-screen CSS pixels needs the canvas's actual
+  // rendered size, which varies with window size and isn't derivable from CSS
+  // alone (the canvas is width/height-constrained by its flex container).
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width) setCanvasScale(width / projectWidth);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [projectWidth]);
 
   // Drives the playhead at wall-clock speed while playing; individual media elements
   // play natively in parallel and stay in sync without being polled every frame.
@@ -152,7 +188,7 @@ export function Preview({
 
   return (
     <div className="preview">
-      <div className="preview-canvas" style={{ aspectRatio: `${projectWidth} / ${projectHeight}` }}>
+      <div ref={canvasRef} className="preview-canvas" style={{ aspectRatio: `${projectWidth} / ${projectHeight}` }}>
         {tracks.map((track, i) => {
           const at = activeSegmentAt(track.segments, playhead);
           const asset = at ? (assets.find((a) => a.id === at.segment.assetId) ?? null) : null;
@@ -166,6 +202,8 @@ export function Preview({
               zIndex={tracks.length - i}
               projectWidth={projectWidth}
               projectHeight={projectHeight}
+              audible={trackAudible(tracks, track)}
+              canvasScale={canvasScale}
             />
           );
         })}

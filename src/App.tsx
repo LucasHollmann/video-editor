@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Preview } from "./components/Preview";
 import { Timeline } from "./components/Timeline";
@@ -9,15 +10,21 @@ import { AssetsPanel } from "./components/AssetsPanel";
 import { SegmentsPanel } from "./components/SegmentsPanel";
 import { ProjectSetup } from "./components/ProjectSetup";
 import { ResizeHandle } from "./components/ResizeHandle";
+import { Toasts, type ToastItem, type ToastKind } from "./components/Toasts";
 import { useEditorState } from "./useEditorState";
 import {
   DEFAULT_IMAGE_DURATION,
   IMAGE_MAX_DURATION,
   type Asset,
   type AssetKind,
+  type ProjectSettings,
   type Segment,
+  type TextStyle,
+  type Track,
   type Transform,
   defaultSizingForAsset,
+  defaultTextStyle,
+  defaultTextTransform,
   findSegmentAtTime,
   findSegmentTrack,
   fullFrameTransform,
@@ -25,6 +32,7 @@ import {
   resolveVolume,
   segmentDuration,
   totalDuration,
+  trackAudible,
 } from "./types";
 import "./App.css";
 
@@ -34,9 +42,24 @@ interface MediaInfo {
   height: number;
 }
 
+interface ExportProgressPayload {
+  percent: number;
+  outTimeSeconds: number;
+  totalSeconds: number;
+}
+
+interface ProjectFile {
+  version: 1;
+  project: ProjectSettings;
+  assets: Asset[];
+  tracks: Track[];
+}
+
 const VIDEO_EXTENSIONS = ["mp4", "mov", "mkv", "avi", "webm", "m4v"];
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 const AUDIO_EXTENSIONS = ["mp3", "wav", "aac", "m4a", "ogg", "flac"];
+const PROJECT_EXTENSIONS = ["vedproj", "json"];
+const FRAME_STEP = 1 / 30;
 
 function kindForExtension(path: string): AssetKind | null {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
@@ -46,14 +69,39 @@ function kindForExtension(path: string): AssetKind | null {
   return null;
 }
 
+function normalizeTrack(raw: unknown): Track {
+  const t = (raw ?? {}) as Partial<Track> & { segments?: unknown };
+  return {
+    id: typeof t.id === "string" ? t.id : crypto.randomUUID(),
+    name: typeof t.name === "string" ? t.name : "Camada",
+    segments: Array.isArray(t.segments) ? (t.segments as Segment[]) : [],
+    muted: Boolean(t.muted),
+    solo: Boolean(t.solo),
+  };
+}
+
 export default function App() {
-  const [state, dispatch] = useEditorState();
+  const { state, dispatch, undo, redo, canUndo, canRedo } = useEditorState();
   const [isPlaying, setIsPlaying] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [exportProgress, setExportProgress] = useState<number | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [projectPath, setProjectPath] = useState<string | null>(null);
   const [assetsPanelWidth, setAssetsPanelWidth] = useState(220);
   const [sidebarWidth, setSidebarWidth] = useState(280);
   const [timelineHeight, setTimelineHeight] = useState(260);
+
+  const pushToast = useCallback((message: string, kind: ToastKind = "info") => {
+    const id = crypto.randomUUID();
+    setToasts((list) => [...list, { id, message, kind }]);
+    window.setTimeout(() => {
+      setToasts((list) => list.filter((t) => t.id !== id));
+    }, kind === "error" ? 6000 : 3200);
+  }, []);
+
+  function dismissToast(id: string) {
+    setToasts((list) => list.filter((t) => t.id !== id));
+  }
 
   const duration = totalDuration(state.tracks);
   const selectedTrack = state.tracks.find((t) => t.id === state.selectedTrackId) ?? state.tracks[0] ?? null;
@@ -87,6 +135,7 @@ export default function App() {
     : activeKeyframe
       ? activeKeyframe.volume
       : resolveVolume(selectedSegment, selectedSegmentLocalTime ?? 0);
+  const usedAssetIds = new Set(state.tracks.flatMap((t) => t.segments.map((s) => s.assetId)));
 
   // Keep the playhead inside the timeline whenever segments are trimmed/removed.
   useEffect(() => {
@@ -103,6 +152,7 @@ export default function App() {
 
   function handleCreateProject(width: number, height: number) {
     dispatch({ type: "CREATE_PROJECT", width, height });
+    setProjectPath(null);
   }
 
   async function handleImportAssets() {
@@ -114,6 +164,7 @@ export default function App() {
     });
     if (!selected) return;
     const paths = Array.isArray(selected) ? selected : [selected];
+    let imported = 0;
     for (const path of paths) {
       const kind = kindForExtension(path);
       if (!kind) continue;
@@ -144,10 +195,24 @@ export default function App() {
           };
           dispatch({ type: "ADD_ASSET", asset });
         }
+        imported += 1;
       } catch (err) {
-        setErrorMessage(String(err));
+        pushToast(String(err), "error");
       }
     }
+    if (imported > 0) pushToast(`${imported} arquivo(s) importado(s).`, "success");
+  }
+
+  function handleDeleteAsset(id: string) {
+    const asset = state.assets.find((a) => a.id === id);
+    if (!asset) return;
+    const usedCount = state.tracks.reduce((n, t) => n + t.segments.filter((s) => s.assetId === id).length, 0);
+    if (usedCount > 0) {
+      const ok = window.confirm(`Remover "${asset.name}"? Isso também removerá ${usedCount} segmento(s) que o usam.`);
+      if (!ok) return;
+    }
+    dispatch({ type: "DELETE_ASSET", id });
+    pushToast(`Asset "${asset.name}" removido${usedCount > 0 ? ` (${usedCount} segmento(s) junto)` : ""}.`, "info");
   }
 
   function handleDropAsset(assetId: string, trackId: string, start: number) {
@@ -183,6 +248,30 @@ export default function App() {
     dispatch({ type: "ADD_SEGMENT", trackId, segment });
   }
 
+  function handleAddTextSegment() {
+    if (!state.project) return;
+    const trackId = selectedTrack?.id ?? state.tracks[0]?.id;
+    if (!trackId) return;
+    const segment: Segment = {
+      id: crypto.randomUUID(),
+      assetId: crypto.randomUUID(),
+      kind: "text",
+      start: state.playhead,
+      inPoint: 0,
+      outPoint: DEFAULT_IMAGE_DURATION,
+      transform: defaultTextTransform(state.project.width, state.project.height),
+      sizeMode: { lockAspectRatio: false, scaleAxes: { width: true, height: false } },
+      keyframes: [],
+      volume: 1,
+      text: defaultTextStyle(),
+    };
+    dispatch({ type: "ADD_SEGMENT", trackId, segment });
+  }
+
+  function handleChangeText(id: string, patch: Partial<TextStyle>) {
+    dispatch({ type: "SET_TEXT_STYLE", id, patch });
+  }
+
   function handleMoveSegment(id: string, trackId: string, start: number) {
     dispatch({ type: "MOVE_SEGMENT", id, trackId, start });
   }
@@ -207,6 +296,18 @@ export default function App() {
     dispatch({ type: "SELECT_TRACK", id });
   }
 
+  function handleRenameTrack(id: string, name: string) {
+    dispatch({ type: "RENAME_TRACK", id, name });
+  }
+
+  function handleToggleTrackMute(id: string) {
+    dispatch({ type: "TOGGLE_TRACK_MUTE", id });
+  }
+
+  function handleToggleTrackSolo(id: string) {
+    dispatch({ type: "TOGGLE_TRACK_SOLO", id });
+  }
+
   function handlePlayPause() {
     if (state.tracks.every((t) => t.segments.length === 0)) return;
     setIsPlaying((playing) => !playing);
@@ -222,6 +323,11 @@ export default function App() {
   function handleDelete() {
     if (!state.selectedSegmentId) return;
     dispatch({ type: "DELETE_SEGMENT", id: state.selectedSegmentId });
+  }
+
+  function handleDuplicate() {
+    if (!state.selectedSegmentId) return;
+    dispatch({ type: "DUPLICATE_SEGMENT", id: state.selectedSegmentId });
   }
 
   function handleSeek(time: number) {
@@ -361,6 +467,63 @@ export default function App() {
     dispatch({ type: "SELECT_SEGMENT", id: null });
   }
 
+  function handleNewProject() {
+    const hasContent = state.tracks.some((t) => t.segments.length > 0) || state.assets.length > 0;
+    if (hasContent && !window.confirm("Começar um novo projeto? As alterações não salvas serão perdidas.")) return;
+    dispatch({ type: "RESET_PROJECT" });
+    setProjectPath(null);
+    setIsPlaying(false);
+  }
+
+  async function handleSaveProject(forcePrompt = false) {
+    if (!state.project) return;
+    let target = projectPath;
+    if (!target || forcePrompt) {
+      const picked = await save({
+        defaultPath: "projeto.vedproj",
+        filters: [{ name: "Projeto de vídeo", extensions: PROJECT_EXTENSIONS }],
+      });
+      if (!picked) return;
+      target = picked;
+    }
+    const payload: ProjectFile = { version: 1, project: state.project, assets: state.assets, tracks: state.tracks };
+    try {
+      await invoke("write_text_file", { path: target, contents: JSON.stringify(payload, null, 2) });
+      setProjectPath(target);
+      pushToast("Projeto salvo.", "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  }
+
+  async function handleOpenProject() {
+    const picked = await open({
+      multiple: false,
+      filters: [{ name: "Projeto de vídeo", extensions: PROJECT_EXTENSIONS }],
+    });
+    if (!picked) return;
+    const path = Array.isArray(picked) ? picked[0] : picked;
+    try {
+      const contents = await invoke<string>("read_text_file", { path });
+      const parsed = JSON.parse(contents) as Partial<ProjectFile>;
+      if (!parsed.project || !Array.isArray(parsed.tracks)) {
+        throw new Error("Arquivo de projeto inválido.");
+      }
+      const tracks = parsed.tracks.map(normalizeTrack);
+      dispatch({
+        type: "LOAD_PROJECT",
+        project: parsed.project,
+        assets: Array.isArray(parsed.assets) ? parsed.assets : [],
+        tracks,
+      });
+      setProjectPath(path);
+      setIsPlaying(false);
+      pushToast("Projeto carregado.", "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  }
+
   async function handleExport() {
     if (!state.project || state.tracks.every((t) => t.segments.length === 0)) return;
     const target = await save({
@@ -369,53 +532,125 @@ export default function App() {
     });
     if (!target) return;
     setIsExporting(true);
-    setErrorMessage(null);
+    setExportProgress(0);
+    const unlisten = await listen<ExportProgressPayload>("export-progress", (event) => {
+      setExportProgress(event.payload.percent);
+    });
     try {
       await invoke("export_timeline", {
-        tracks: state.tracks.map((t) => ({
-          clips: t.segments.map((s) => {
-            const asset = state.assets.find((a) => a.id === s.assetId);
-            return {
-              kind: s.kind,
-              sourcePath: asset?.sourcePath ?? "",
-              start: s.start,
-              inPoint: s.inPoint,
-              outPoint: s.outPoint,
-              transform: s.transform,
-              volume: s.volume,
-              keyframes: s.keyframes.map((k) => ({
-                time: k.time,
-                x: k.x,
-                y: k.y,
-                width: k.width,
-                height: k.height,
-                opacity: k.opacity,
-                rotation: k.rotation,
-              })),
-            };
-          }),
-        })),
+        tracks: state.tracks.map((track) => {
+          const audible = trackAudible(state.tracks, track);
+          return {
+            clips: track.segments.map((s) => {
+              const asset = state.assets.find((a) => a.id === s.assetId);
+              return {
+                kind: s.kind,
+                sourcePath: asset?.sourcePath ?? "",
+                start: s.start,
+                inPoint: s.inPoint,
+                outPoint: s.outPoint,
+                transform: s.transform,
+                volume: audible ? s.volume : 0,
+                keyframes: s.keyframes.map((k) => ({
+                  time: k.time,
+                  x: k.x,
+                  y: k.y,
+                  width: k.width,
+                  height: k.height,
+                  opacity: k.opacity,
+                  rotation: k.rotation,
+                  volume: audible ? k.volume : 0,
+                })),
+                text:
+                  s.kind === "text" && s.text
+                    ? {
+                        content: s.text.content,
+                        color: s.text.color,
+                        fontSize: s.text.fontSize,
+                        align: s.text.align,
+                        backgroundColor: s.text.backgroundColor,
+                      }
+                    : null,
+              };
+            }),
+          };
+        }),
         outputPath: target,
         canvasWidth: state.project.width,
         canvasHeight: state.project.height,
       });
+      pushToast("Exportação concluída.", "success");
     } catch (err) {
-      setErrorMessage(String(err));
+      pushToast(String(err), "error");
     } finally {
+      unlisten();
       setIsExporting(false);
+      setExportProgress(null);
     }
   }
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const mod = e.ctrlKey || e.metaKey;
+
+      if (mod && (e.key === "z" || e.key === "Z")) {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (mod && (e.key === "y" || e.key === "Y")) {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (mod && (e.key === "d" || e.key === "D")) {
+        e.preventDefault();
+        handleDuplicate();
+        return;
+      }
+      if (mod && (e.key === "s" || e.key === "S")) {
+        e.preventDefault();
+        handleSaveProject(e.shiftKey);
+        return;
+      }
+      if (mod && (e.key === "o" || e.key === "O")) {
+        e.preventDefault();
+        handleOpenProject();
+        return;
+      }
       if (e.code === "Space") {
         e.preventDefault();
         handlePlayPause();
-      } else if (e.key === "s" || e.key === "S") {
+        return;
+      }
+      if (e.key === "s" || e.key === "S") {
         handleSplit();
-      } else if (e.key === "Delete" || e.key === "Backspace") {
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") {
         handleDelete();
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        handleSeek(Math.max(0, state.playhead - (e.shiftKey ? 1 : FRAME_STEP)));
+        return;
+      }
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        handleSeek(Math.min(duration, state.playhead + (e.shiftKey ? 1 : FRAME_STEP)));
+        return;
+      }
+      if (e.key === "Home") {
+        e.preventDefault();
+        handleSeek(0);
+        return;
+      }
+      if (e.key === "End") {
+        e.preventDefault();
+        handleSeek(duration);
       }
     }
     window.addEventListener("keydown", handleKeyDown);
@@ -423,21 +658,37 @@ export default function App() {
   });
 
   if (!state.project) {
-    return <ProjectSetup onCreate={handleCreateProject} />;
+    return <ProjectSetup onCreate={handleCreateProject} onOpenProject={handleOpenProject} />;
   }
 
   return (
     <div className="app">
       <Toolbar
         isExporting={isExporting}
+        exportProgress={exportProgress}
         canExport={state.tracks.some((t) => t.segments.length > 0)}
         currentTime={state.playhead}
         totalDuration={duration}
+        projectWidth={state.project.width}
+        projectHeight={state.project.height}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={undo}
+        onRedo={redo}
+        onNewProject={handleNewProject}
+        onSaveProject={() => handleSaveProject(false)}
+        onOpenProject={handleOpenProject}
         onExport={handleExport}
       />
       <div className="app-main">
         <div className="assets-panel-container" style={{ width: assetsPanelWidth }}>
-          <AssetsPanel assets={state.assets} onImport={handleImportAssets} />
+          <AssetsPanel
+            assets={state.assets}
+            usedAssetIds={usedAssetIds}
+            onImport={handleImportAssets}
+            onDelete={handleDeleteAsset}
+            onAddText={handleAddTextSegment}
+          />
           <ResizeHandle
             axis="horizontal"
             edge="right"
@@ -474,6 +725,7 @@ export default function App() {
               onSeek={handleSeek}
               onChangeTransform={handleChangeTransform}
               onChangeVolume={handleChangeVolume}
+              onChangeText={handleChangeText}
               onSplitAudio={handleSplitAudio}
               onChangeDuration={handleChangeDuration}
               onChangeStart={handleChangeStart}
@@ -484,6 +736,7 @@ export default function App() {
               onSelectKeyframe={handleSelectKeyframe}
               onChangeKeyframeTime={handleChangeKeyframeTime}
               onDeleteKeyframe={handleDeleteKeyframe}
+              onDuplicate={handleDuplicate}
               onClose={handleCloseInspector}
             />
           ) : (
@@ -514,18 +767,19 @@ export default function App() {
         onMoveTrackDown={handleMoveTrackDown}
         onDeleteTrack={handleDeleteTrack}
         onAddTrack={handleAddTrack}
+        onRenameTrack={handleRenameTrack}
+        onToggleTrackMute={handleToggleTrackMute}
+        onToggleTrackSolo={handleToggleTrackSolo}
         isPlaying={isPlaying}
         canSplit={Boolean(selectedTrack && findSegmentAtTime(selectedTrack.segments, state.playhead))}
         canDelete={Boolean(state.selectedSegmentId)}
+        canDuplicate={Boolean(state.selectedSegmentId)}
         onPlayPause={handlePlayPause}
         onSplit={handleSplit}
         onDelete={handleDelete}
+        onDuplicate={handleDuplicate}
       />
-      {errorMessage && (
-        <div className="error-banner" onClick={() => setErrorMessage(null)}>
-          {errorMessage}
-        </div>
-      )}
+      <Toasts toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

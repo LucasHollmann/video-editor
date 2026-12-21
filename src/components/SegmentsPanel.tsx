@@ -1,4 +1,4 @@
-import type { Asset, Track } from "../types";
+import type { Asset, SegmentKind, Track } from "../types";
 
 interface Props {
   tracks: Track[];
@@ -13,9 +13,10 @@ function formatTime(seconds: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-function kindIcon(kind: Asset["kind"]): string {
+function kindIcon(kind: SegmentKind): string {
   if (kind === "video") return "🎬";
   if (kind === "audio") return "🎵";
+  if (kind === "text") return "🔤";
   return "🖼";
 }
 
@@ -41,7 +42,9 @@ export function SegmentsPanel({ tracks, assets, selectedSegmentId, onSelect }: P
             onClick={() => onSelect(segment.id, track.id)}
           >
             <span className="segment-row-icon">{kindIcon(segment.kind)}</span>
-            <span className="segment-row-name">{asset?.name ?? segment.assetId}</span>
+            <span className="segment-row-name">
+              {segment.kind === "text" ? (segment.text?.content || "Texto") : (asset?.name ?? segment.assetId)}
+            </span>
             <span className="segment-row-track">{track.name}</span>
             <span className="segment-row-time">
               {formatTime(segment.start)} – {formatTime(segment.start + (segment.outPoint - segment.inPoint))}

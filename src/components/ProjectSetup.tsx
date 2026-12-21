@@ -3,9 +3,10 @@ import { RESOLUTION_PRESETS } from "../types";
 
 interface Props {
   onCreate: (width: number, height: number) => void;
+  onOpenProject: () => void;
 }
 
-export function ProjectSetup({ onCreate }: Props) {
+export function ProjectSetup({ onCreate, onOpenProject }: Props) {
   const [width, setWidth] = useState(RESOLUTION_PRESETS[0].width);
   const [height, setHeight] = useState(RESOLUTION_PRESETS[0].height);
 
@@ -47,6 +48,10 @@ export function ProjectSetup({ onCreate }: Props) {
           onClick={() => onCreate(Math.round(width), Math.round(height))}
         >
           Criar projeto
+        </button>
+
+        <button className="project-setup-open" onClick={onOpenProject}>
+          Abrir projeto existente
         </button>
       </div>
     </div>

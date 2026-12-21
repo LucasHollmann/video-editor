@@ -1,8 +1,9 @@
-import { useReducer } from "react";
 import {
   type Asset,
+  IMAGE_MAX_DURATION,
   type ProjectSettings,
   type Segment,
+  type TextStyle,
   type Track,
   type Transform,
   type TransformKeyframe,
@@ -11,6 +12,7 @@ import {
   segmentDuration,
   segmentEnd,
 } from "./types";
+import { useHistoryReducer } from "./useHistory";
 
 export interface EditorState {
   project: ProjectSettings | null;
@@ -25,8 +27,14 @@ export interface EditorState {
 
 type Action =
   | { type: "CREATE_PROJECT"; width: number; height: number }
+  | { type: "RESET_PROJECT" }
+  | { type: "LOAD_PROJECT"; project: ProjectSettings; assets: Asset[]; tracks: Track[] }
   | { type: "ADD_ASSET"; asset: Asset }
+  | { type: "DELETE_ASSET"; id: string }
   | { type: "ADD_TRACK" }
+  | { type: "RENAME_TRACK"; id: string; name: string }
+  | { type: "TOGGLE_TRACK_MUTE"; id: string }
+  | { type: "TOGGLE_TRACK_SOLO"; id: string }
   | { type: "MOVE_TRACK_UP"; id: string }
   | { type: "MOVE_TRACK_DOWN"; id: string }
   | { type: "DELETE_TRACK"; id: string }
@@ -35,6 +43,7 @@ type Action =
   | { type: "MOVE_SEGMENT"; id: string; trackId: string; start: number }
   | { type: "SELECT_SEGMENT"; id: string | null }
   | { type: "DELETE_SEGMENT"; id: string }
+  | { type: "DUPLICATE_SEGMENT"; id: string }
   | { type: "SPLIT_SEGMENT"; id: string; atLocalTime: number }
   | { type: "SPLIT_AUDIO"; id: string }
   | { type: "TRIM_SEGMENT"; id: string; inPoint?: number; outPoint?: number }
@@ -42,6 +51,7 @@ type Action =
   | { type: "SET_ASPECT_LOCK"; id: string; locked: boolean }
   | { type: "SET_SCALE_AXIS"; id: string; axis: "width" | "height"; checked: boolean }
   | { type: "SET_VOLUME"; id: string; volume: number }
+  | { type: "SET_TEXT_STYLE"; id: string; patch: Partial<TextStyle> }
   | { type: "ADD_KEYFRAME"; id: string; time: number; data: Omit<TransformKeyframe, "id" | "time"> }
   | { type: "SELECT_KEYFRAME"; id: string | null }
   | { type: "UPDATE_KEYFRAME"; id: string; keyframeId: string; patch: Partial<Omit<TransformKeyframe, "id">> }
@@ -51,21 +61,24 @@ type Action =
 const MIN_SEGMENT_LENGTH = 0.1;
 
 function makeTrack(name: string): Track {
-  return { id: crypto.randomUUID(), name, segments: [] };
+  return { id: crypto.randomUUID(), name, segments: [], muted: false, solo: false };
 }
 
-const initialTrack = makeTrack("Camada 1");
+function freshState(): EditorState {
+  const track = makeTrack("Camada 1");
+  return {
+    project: null,
+    assets: [],
+    tracks: [track],
+    selectedTrackId: track.id,
+    selectedSegmentId: null,
+    selectedKeyframeId: null,
+    playhead: 0,
+    seekVersion: 0,
+  };
+}
 
-const initialState: EditorState = {
-  project: null,
-  assets: [],
-  tracks: [initialTrack],
-  selectedTrackId: initialTrack.id,
-  selectedSegmentId: null,
-  selectedKeyframeId: null,
-  playhead: 0,
-  seekVersion: 0,
-};
+const initialState: EditorState = freshState();
 
 function mapTrackSegments(tracks: Track[], trackId: string, fn: (segments: Segment[]) => Segment[]): Track[] {
   return tracks.map((t) => (t.id === trackId ? { ...t, segments: fn(t.segments) } : t));
@@ -84,13 +97,56 @@ function reducer(state: EditorState, action: Action): EditorState {
     case "CREATE_PROJECT":
       return { ...state, project: { width: action.width, height: action.height } };
 
+    case "RESET_PROJECT":
+      return freshState();
+
+    case "LOAD_PROJECT": {
+      const tracks = action.tracks.length > 0 ? action.tracks : [makeTrack("Camada 1")];
+      return {
+        project: action.project,
+        assets: action.assets,
+        tracks,
+        selectedTrackId: tracks[0]?.id ?? null,
+        selectedSegmentId: null,
+        selectedKeyframeId: null,
+        playhead: 0,
+        seekVersion: state.seekVersion + 1,
+      };
+    }
+
     case "ADD_ASSET":
       return { ...state, assets: [...state.assets, action.asset] };
+
+    case "DELETE_ASSET": {
+      const assets = state.assets.filter((a) => a.id !== action.id);
+      const tracks = state.tracks.map((t) => ({ ...t, segments: t.segments.filter((s) => s.assetId !== action.id) }));
+      const selectionRemoved =
+        state.selectedSegmentId != null && !tracks.some((t) => t.segments.some((s) => s.id === state.selectedSegmentId));
+      return {
+        ...state,
+        assets,
+        tracks,
+        selectedSegmentId: selectionRemoved ? null : state.selectedSegmentId,
+        selectedKeyframeId: selectionRemoved ? null : state.selectedKeyframeId,
+      };
+    }
 
     case "ADD_TRACK": {
       const track = makeTrack(`Camada ${state.tracks.length + 1}`);
       return { ...state, tracks: [...state.tracks, track], selectedTrackId: track.id };
     }
+
+    case "RENAME_TRACK": {
+      const name = action.name.trim();
+      if (!name) return state;
+      return { ...state, tracks: state.tracks.map((t) => (t.id === action.id ? { ...t, name } : t)) };
+    }
+
+    case "TOGGLE_TRACK_MUTE":
+      return { ...state, tracks: state.tracks.map((t) => (t.id === action.id ? { ...t, muted: !t.muted } : t)) };
+
+    case "TOGGLE_TRACK_SOLO":
+      return { ...state, tracks: state.tracks.map((t) => (t.id === action.id ? { ...t, solo: !t.solo } : t)) };
 
     case "MOVE_TRACK_UP": {
       const index = state.tracks.findIndex((t) => t.id === action.id);
@@ -174,6 +230,23 @@ function reducer(state: EditorState, action: Action): EditorState {
       };
     }
 
+    case "DUPLICATE_SEGMENT": {
+      const location = findTrackIndexBySegment(state.tracks, action.id);
+      if (!location) return state;
+      const track = state.tracks[location.trackIndex];
+      const original = track.segments[location.segmentIndex];
+      const duration = segmentDuration(original);
+      const start = findFreeStart(track.segments, segmentEnd(original), duration);
+      const clone: Segment = {
+        ...original,
+        id: crypto.randomUUID(),
+        start,
+        keyframes: original.keyframes.map((k) => ({ ...k, id: crypto.randomUUID() })),
+      };
+      const tracks = mapTrackSegments(state.tracks, track.id, (segments) => [...segments, clone]);
+      return { ...state, tracks, selectedTrackId: track.id, selectedSegmentId: clone.id, selectedKeyframeId: null };
+    }
+
     case "SPLIT_SEGMENT": {
       const location = findTrackIndexBySegment(state.tracks, action.id);
       if (!location) return state;
@@ -247,7 +320,11 @@ function reducer(state: EditorState, action: Action): EditorState {
         const original = t.segments.find((s) => s.id === action.id);
         if (!original) return t;
         const asset = state.assets.find((a) => a.id === original.assetId);
-        const maxOut = asset?.duration ?? original.outPoint;
+        // With no backing asset (text, or any future generated kind) there is no
+        // real source length to cap at — fall back to the same "practically
+        // unbounded" sentinel images use, instead of the current outPoint (which
+        // would make the segment impossible to ever lengthen again).
+        const maxOut = asset?.duration ?? IMAGE_MAX_DURATION;
 
         let inPoint = action.inPoint ?? original.inPoint;
         let outPoint = action.outPoint ?? original.outPoint;
@@ -330,6 +407,14 @@ function reducer(state: EditorState, action: Action): EditorState {
       return { ...state, tracks };
     }
 
+    case "SET_TEXT_STYLE": {
+      const tracks = state.tracks.map((t) => ({
+        ...t,
+        segments: t.segments.map((s) => (s.id === action.id && s.text ? { ...s, text: { ...s.text, ...action.patch } } : s)),
+      }));
+      return { ...state, tracks };
+    }
+
     case "ADD_KEYFRAME": {
       const keyframe: TransformKeyframe = { id: crypto.randomUUID(), time: action.time, ...action.data };
       const tracks = state.tracks.map((t) => ({
@@ -380,6 +465,28 @@ function reducer(state: EditorState, action: Action): EditorState {
   }
 }
 
+const RESET_TYPES = new Set(["CREATE_PROJECT", "RESET_PROJECT", "LOAD_PROJECT"]);
+const TRANSIENT_TYPES = new Set(["SELECT_TRACK", "SELECT_SEGMENT", "SELECT_KEYFRAME", "SET_PLAYHEAD"]);
+const CONTINUOUS_TYPES = new Set([
+  "MOVE_SEGMENT",
+  "TRIM_SEGMENT",
+  "SET_TRANSFORM",
+  "SET_VOLUME",
+  "SET_TEXT_STYLE",
+  "UPDATE_KEYFRAME",
+]);
+
+function continuousKey(action: Action): string {
+  const id = "id" in action ? action.id : "";
+  const keyframeId = "keyframeId" in action ? action.keyframeId : "";
+  return `${action.type}:${id}:${keyframeId}`;
+}
+
 export function useEditorState() {
-  return useReducer(reducer, initialState);
+  return useHistoryReducer(reducer, initialState, {
+    resetTypes: RESET_TYPES,
+    transientTypes: TRANSIENT_TYPES,
+    continuousTypes: CONTINUOUS_TYPES,
+    continuousKey,
+  });
 }

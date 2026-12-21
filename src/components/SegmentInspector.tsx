@@ -1,5 +1,5 @@
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useRef, useState } from "react";
-import type { Asset, Segment, Transform } from "../types";
+import type { Asset, Segment, TextAlign, TextStyle, Transform } from "../types";
 
 interface Props {
   segment: Segment | null;
@@ -13,6 +13,7 @@ interface Props {
   onSeek: (time: number) => void;
   onChangeTransform: (id: string, patch: Partial<Transform>) => void;
   onChangeVolume: (id: string, volume: number) => void;
+  onChangeText: (id: string, patch: Partial<TextStyle>) => void;
   onSplitAudio: (id: string) => void;
   onChangeDuration: (id: string, outPoint: number) => void;
   onChangeStart: (id: string, start: number) => void;
@@ -23,6 +24,7 @@ interface Props {
   onSelectKeyframe: (keyframeId: string | null) => void;
   onChangeKeyframeTime: (keyframeId: string, time: number) => void;
   onDeleteKeyframe: (keyframeId: string) => void;
+  onDuplicate: (id: string) => void;
   onClose: () => void;
 }
 
@@ -47,6 +49,7 @@ export function SegmentInspector({
   onSeek,
   onChangeTransform,
   onChangeVolume,
+  onChangeText,
   onSplitAudio,
   onChangeDuration,
   onChangeStart,
@@ -57,6 +60,7 @@ export function SegmentInspector({
   onSelectKeyframe,
   onChangeKeyframeTime,
   onDeleteKeyframe,
+  onDuplicate,
   onClose,
 }: Props) {
   const [scaleOpen, setScaleOpen] = useState(false);
@@ -65,7 +69,10 @@ export function SegmentInspector({
 
   if (!segment) return null;
 
-  const hasVisual = segment.kind === "video" || segment.kind === "image";
+  const hasVisual = segment.kind === "video" || segment.kind === "image" || segment.kind === "text";
+  // Rotation isn't rendered by the exporter's drawtext path, so it's hidden for
+  // text instead of offering a control that would silently do nothing on export.
+  const hasRotation = segment.kind === "video" || segment.kind === "image";
   const hasAudio = segment.kind === "video" || segment.kind === "audio";
   const hasNaturalSize = Boolean(asset?.width && asset?.height);
   const duration = segment.outPoint - segment.inPoint;
@@ -126,12 +133,69 @@ export function SegmentInspector({
           ←
         </button>
         <span className="inspector-title">{asset?.name ?? "Segmento"}</span>
+        <button className="segment-inspector-duplicate" onClick={() => onDuplicate(segment.id)} title="Duplicar segmento (Ctrl+D)">
+          ⧉
+        </button>
       </div>
 
       <Section title="Início e duração">
         {numberField("Início (s)", segment.start, (v) => onChangeStart(segment.id, v), 0.1)}
         {numberField("Duração (s)", duration, (v) => onChangeDuration(segment.id, segment.inPoint + Math.max(0.1, v)), 0.1)}
       </Section>
+
+      {segment.kind === "text" && segment.text && (
+        <div className="inspector-section">
+          <div className="inspector-section-title">Texto</div>
+          <div className="inspector-row">
+            <textarea
+              className="text-content-input"
+              value={segment.text.content}
+              placeholder="Digite o texto..."
+              onChange={(e) => onChangeText(segment.id, { content: e.target.value })}
+            />
+          </div>
+          <span className="inspector-hint">Quebras de linha (Enter) são respeitadas na exportação; o texto não quebra linha sozinho.</span>
+          <div className="inspector-row">
+            <label className="inspector-field">
+              <span>Cor</span>
+              <input
+                type="color"
+                value={segment.text.color}
+                onChange={(e) => onChangeText(segment.id, { color: e.target.value })}
+              />
+            </label>
+            {numberField("Tamanho da fonte (px)", segment.text.fontSize, (v) => onChangeText(segment.id, { fontSize: Math.max(1, v) }))}
+          </div>
+          <div className="inspector-row quick-actions">
+            {(["left", "center", "right"] as TextAlign[]).map((align) => (
+              <button
+                key={align}
+                className={segment.text!.align === align ? "selected" : ""}
+                onClick={() => onChangeText(segment.id, { align })}
+              >
+                {align === "left" ? "Esquerda" : align === "center" ? "Centro" : "Direita"}
+              </button>
+            ))}
+          </div>
+          <div className="inspector-row">
+            <label className="size-mode-checkbox">
+              <input
+                type="checkbox"
+                checked={segment.text.backgroundColor !== "transparent"}
+                onChange={(e) => onChangeText(segment.id, { backgroundColor: e.target.checked ? "#000000" : "transparent" })}
+              />
+              <span>Fundo atrás do texto</span>
+            </label>
+            {segment.text.backgroundColor !== "transparent" && (
+              <input
+                type="color"
+                value={segment.text.backgroundColor}
+                onChange={(e) => onChangeText(segment.id, { backgroundColor: e.target.value })}
+              />
+            )}
+          </div>
+        </div>
+      )}
 
       {(hasVisual || hasAudio) && (
         <div className="inspector-section">
@@ -285,16 +349,18 @@ export function SegmentInspector({
             </div>
           </div>
 
-          <div className="inspector-section">
-            <div className="inspector-section-title">Rotação</div>
-            <div className="inspector-row">{numberField("Ângulo (°)", effective.rotation, (v) => setTransform({ rotation: v }))}</div>
-            <div className="inspector-row quick-actions">
-              <button onClick={() => setTransform({ rotation: effective.rotation - 90 })}>-90°</button>
-              <button onClick={() => setTransform({ rotation: effective.rotation - 15 })}>-15°</button>
-              <button onClick={() => setTransform({ rotation: effective.rotation + 15 })}>+15°</button>
-              <button onClick={() => setTransform({ rotation: effective.rotation + 90 })}>+90°</button>
+          {hasRotation && (
+            <div className="inspector-section">
+              <div className="inspector-section-title">Rotação</div>
+              <div className="inspector-row">{numberField("Ângulo (°)", effective.rotation, (v) => setTransform({ rotation: v }))}</div>
+              <div className="inspector-row quick-actions">
+                <button onClick={() => setTransform({ rotation: effective.rotation - 90 })}>-90°</button>
+                <button onClick={() => setTransform({ rotation: effective.rotation - 15 })}>-15°</button>
+                <button onClick={() => setTransform({ rotation: effective.rotation + 15 })}>+15°</button>
+                <button onClick={() => setTransform({ rotation: effective.rotation + 90 })}>+90°</button>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="inspector-section">
             <div className="inspector-section-title">Opacidade</div>
