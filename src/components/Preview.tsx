@@ -5,6 +5,7 @@ import {
   type SegmentAtTime,
   type Track,
   activeSegmentAt,
+  resolveTextContent,
   resolveTransform,
   resolveVolume,
   totalDuration,
@@ -53,7 +54,9 @@ function Layer({ at, asset, isPlaying, seekVersion, zIndex, projectWidth, projec
     const mediaEl = kind === "video" ? video : audio;
     if (!mediaEl) return;
     const url = convertFileSrc(asset.sourcePath);
-    const targetTime = at.segment.inPoint + at.localTime;
+    // at.localTime is timeline-local; speed compresses/stretches source time
+    // relative to it, the same relationship segmentDuration() assumes.
+    const targetTime = at.segment.inPoint + at.localTime * (at.segment.speed || 1);
     if (loadedSrcRef.current !== url) {
       loadedSrcRef.current = url;
       mediaEl.src = url;
@@ -75,6 +78,12 @@ function Layer({ at, asset, isPlaying, seekVersion, zIndex, projectWidth, projec
     if (isPlaying) mediaEl.play().catch(() => {});
     else mediaEl.pause();
   }, [isPlaying, kind]);
+
+  const speed = at?.segment.speed || 1;
+  useEffect(() => {
+    const mediaEl = kind === "video" ? videoRef.current : kind === "audio" ? audioRef.current : null;
+    if (mediaEl) mediaEl.playbackRate = speed;
+  }, [kind, speed]);
 
   const resolvedVolume = (at ? resolveVolume(at.segment, at.localTime) : 1) * (audible ? 1 : 0);
 
@@ -98,6 +107,7 @@ function Layer({ at, asset, isPlaying, seekVersion, zIndex, projectWidth, projec
 
   const showVideo = kind === "video";
   const text = at?.segment.text;
+  const textContent = at && text ? resolveTextContent(at.segment, at.localTime) : "";
 
   return (
     <>
@@ -115,7 +125,7 @@ function Layer({ at, asset, isPlaying, seekVersion, zIndex, projectWidth, projec
               backgroundColor: text.backgroundColor,
             }}
           >
-            {text.content}
+            {textContent}
           </div>
         </div>
       )}

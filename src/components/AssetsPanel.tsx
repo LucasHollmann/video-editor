@@ -5,6 +5,7 @@ export const ASSET_DRAG_MIME = "application/x-video-editor-asset";
 interface Props {
   assets: Asset[];
   usedAssetIds: Set<string>;
+  thumbnails: Record<string, string>;
   onImport: () => void;
   onDelete: (id: string) => void;
   onAddText: () => void;
@@ -23,7 +24,7 @@ function formatDuration(seconds: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-export function AssetsPanel({ assets, usedAssetIds, onImport, onDelete, onAddText }: Props) {
+export function AssetsPanel({ assets, usedAssetIds, thumbnails, onImport, onDelete, onAddText }: Props) {
   return (
     <div className="assets-panel">
       <div className="assets-panel-header">
@@ -48,7 +49,11 @@ export function AssetsPanel({ assets, usedAssetIds, onImport, onDelete, onAddTex
             }}
             title={asset.sourcePath}
           >
-            <span className="asset-item-icon">{kindIcon(asset.kind)}</span>
+            {thumbnails[asset.id] ? (
+              <img className="asset-item-thumb" src={thumbnails[asset.id]} alt="" />
+            ) : (
+              <span className="asset-item-icon">{kindIcon(asset.kind)}</span>
+            )}
             <span className="asset-item-name">{asset.name}</span>
             <span className="asset-item-duration">{formatDuration(asset.duration)}</span>
             <button

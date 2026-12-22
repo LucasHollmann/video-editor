@@ -1,6 +1,7 @@
 import { type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
 import {
   type Asset,
+  type Marker,
   type Segment,
   type SegmentKind,
   type Track,
@@ -20,11 +21,17 @@ interface Props {
   onResizeHeight: (delta: number) => void;
   selectedSegmentId: string | null;
   selectedTrackId: string | null;
+  multiSelectedIds: string[];
+  markers: Marker[];
+  thumbnails: Record<string, string>;
+  waveforms: Record<string, number[]>;
   onSeek: (time: number) => void;
   onSelectSegment: (id: string | null, trackId: string | null) => void;
+  onToggleSegmentSelection: (id: string, additive: boolean) => void;
   onSelectTrack: (id: string) => void;
   onTrim: (id: string, patch: { inPoint?: number; outPoint?: number }) => void;
   onMoveSegment: (id: string, trackId: string, start: number) => void;
+  onMoveSegments: (moves: { id: string; trackId: string; start: number }[]) => void;
   onDropAsset: (assetId: string, trackId: string, start: number) => void;
   onMoveTrackUp: (id: string) => void;
   onMoveTrackDown: (id: string) => void;
@@ -41,6 +48,13 @@ interface Props {
   onSplit: () => void;
   onDelete: () => void;
   onDuplicate: () => void;
+  rippleEnabled: boolean;
+  onToggleRipple: () => void;
+  onAddTransition: (fromId: string, toId: string, duration: number) => void;
+  onAddMarker: (time: number) => void;
+  onRenameMarker: (id: string, label: string) => void;
+  onMoveMarker: (id: string, time: number) => void;
+  onDeleteMarker: (id: string) => void;
 }
 
 const BASE_PX_PER_SECOND = 80;
@@ -53,12 +67,33 @@ const SNAP_THRESHOLD_PX = 8;
 type Drag =
   | { type: "scrub" }
   | { type: "trim"; segmentId: string; edge: "in" | "out"; startX: number; startIn: number; startOut: number; startSegmentStart: number }
-  | { type: "move"; segmentId: string; startX: number; startStart: number; currentTrackId: string };
+  | {
+      type: "move";
+      segmentId: string;
+      startX: number;
+      startStart: number;
+      currentTrackId: string;
+      group: { id: string; trackId: string; start: number }[];
+    }
+  | { type: "marker"; markerId: string; startX: number; startTime: number };
 
 function formatTime(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
   return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+// Builds a filled waveform polygon (viewBox 0..100 wide, 0..40 tall) from a
+// slice of peak samples, meant to be stretched to fill a clip block via
+// preserveAspectRatio="none" — the slice already matches the segment's
+// inPoint/outPoint range, so the browser's own horizontal scaling lines it up
+// with the clip's pixel width (which already accounts for speed).
+function waveformPath(peaks: number[]): string {
+  if (peaks.length === 0) return "";
+  const n = peaks.length;
+  const top = peaks.map((p, i) => `${(i / (n - 1 || 1)) * 100},${20 - p * 18}`);
+  const bottom = peaks.map((p, i) => `${(i / (n - 1 || 1)) * 100},${20 + p * 18}`).reverse();
+  return `M${[...top, ...bottom].join(" L")} Z`;
 }
 
 function kindIcon(kind: SegmentKind): string {
@@ -106,11 +141,17 @@ export function Timeline({
   onResizeHeight,
   selectedSegmentId,
   selectedTrackId,
+  multiSelectedIds,
+  markers,
+  thumbnails,
+  waveforms,
   onSeek,
   onSelectSegment,
+  onToggleSegmentSelection,
   onSelectTrack,
   onTrim,
   onMoveSegment,
+  onMoveSegments,
   onDropAsset,
   onMoveTrackUp,
   onMoveTrackDown,
@@ -127,6 +168,13 @@ export function Timeline({
   onSplit,
   onDelete,
   onDuplicate,
+  rippleEnabled,
+  onToggleRipple,
+  onAddTransition,
+  onAddMarker,
+  onRenameMarker,
+  onMoveMarker,
+  onDeleteMarker,
 }: Props) {
   const gridRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -205,6 +253,25 @@ export function Timeline({
     e.currentTarget.setPointerCapture(e.pointerId);
   }
 
+  function handleMarkerPointerDown(e: ReactPointerEvent<HTMLDivElement>, marker: Marker) {
+    e.stopPropagation();
+    dragRef.current = { type: "marker", markerId: marker.id, startX: e.clientX, startTime: marker.time };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+
+  function handleMarkerPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (!drag || drag.type !== "marker") return;
+    e.stopPropagation();
+    const deltaSeconds = (e.clientX - drag.startX) / PX_PER_SECOND;
+    onMoveMarker(drag.markerId, Math.max(0, drag.startTime + deltaSeconds));
+  }
+
+  function handleMarkerPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    dragRef.current = null;
+  }
+
   function handleRowDragOver(e: ReactDragEvent<HTMLDivElement>) {
     if (e.dataTransfer.types.includes(ASSET_DRAG_MIME)) e.preventDefault();
   }
@@ -218,9 +285,23 @@ export function Timeline({
 
   function handleSegmentPointerDown(e: ReactPointerEvent<HTMLDivElement>, segment: Segment, track: Track) {
     e.stopPropagation();
-    onSelectSegment(segment.id, track.id);
+    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+    if (additive) {
+      onToggleSegmentSelection(segment.id, true);
+    } else if (!multiSelectedIds.includes(segment.id)) {
+      onSelectSegment(segment.id, track.id);
+    }
     onSelectTrack(track.id);
-    dragRef.current = { type: "move", segmentId: segment.id, startX: e.clientX, startStart: segment.start, currentTrackId: track.id };
+    // If this segment is part of an existing multi-selection, drag the whole
+    // group together (same-track only, no cross-track reassignment for bulk
+    // moves); otherwise drag just this one segment.
+    const groupIds = multiSelectedIds.includes(segment.id) && multiSelectedIds.length > 1 ? multiSelectedIds : [segment.id];
+    const allSegments = tracks.flatMap((t) => t.segments.map((s) => ({ s, trackId: t.id })));
+    const group = groupIds
+      .map((id) => allSegments.find((x) => x.s.id === id))
+      .filter((x): x is { s: Segment; trackId: string } => Boolean(x))
+      .map((x) => ({ id: x.s.id, trackId: x.trackId, start: x.s.start }));
+    dragRef.current = { type: "move", segmentId: segment.id, startX: e.clientX, startStart: segment.start, currentTrackId: track.id, group };
     e.currentTarget.setPointerCapture(e.pointerId);
   }
 
@@ -259,6 +340,13 @@ export function Timeline({
     }
 
     setSnapGuide(guide);
+
+    if (drag.group.length > 1) {
+      const appliedDelta = candidateStart - drag.startStart;
+      onMoveSegments(drag.group.map((g) => ({ id: g.id, trackId: g.trackId, start: Math.max(0, g.start + appliedDelta) })));
+      return;
+    }
+
     const hoveredTrackId = trackIdAtY(e.clientY) ?? drag.currentTrackId;
     drag.currentTrackId = hoveredTrackId;
     onMoveSegment(drag.segmentId, hoveredTrackId, candidateStart);
@@ -288,8 +376,13 @@ export function Timeline({
     const drag = dragRef.current;
     if (!drag || drag.type !== "trim") return;
     e.stopPropagation();
+    // startIn/startOut are source-time; speed compresses/stretches that range
+    // into less/more timeline time, so timeline-time deltas (from the drag)
+    // need to be scaled by speed before they can adjust those source values.
+    const draggedSegment = tracks.flatMap((t) => t.segments).find((s) => s.id === drag.segmentId);
+    const speed = draggedSegment?.speed || 1;
     const deltaSeconds = (e.clientX - drag.startX) / PX_PER_SECOND;
-    const originalEnd = drag.startSegmentStart + (drag.startOut - drag.startIn);
+    const originalEnd = drag.startSegmentStart + (drag.startOut - drag.startIn) / speed;
     let guide: number | null = null;
 
     if (drag.edge === "in") {
@@ -302,7 +395,7 @@ export function Timeline({
           guide = snap.time;
         }
       }
-      onTrim(drag.segmentId, { inPoint: drag.startIn + (targetAbs - drag.startSegmentStart) });
+      onTrim(drag.segmentId, { inPoint: drag.startIn + (targetAbs - drag.startSegmentStart) * speed });
     } else {
       let targetAbs = originalEnd + deltaSeconds;
       if (snapEnabled) {
@@ -313,7 +406,7 @@ export function Timeline({
           guide = snap.time;
         }
       }
-      onTrim(drag.segmentId, { outPoint: drag.startOut + (targetAbs - originalEnd) });
+      onTrim(drag.segmentId, { outPoint: drag.startOut + (targetAbs - originalEnd) * speed });
     }
     setSnapGuide(guide);
   }
@@ -363,6 +456,17 @@ export function Timeline({
         >
           🧲
         </button>
+        <button
+          title={rippleEnabled ? "Desativar exclusão em cascata (ripple)" : "Ativar exclusão em cascata (ripple): ao excluir, os segmentos seguintes na mesma camada se deslocam para preencher o espaço"}
+          className={rippleEnabled ? "toggle-on" : ""}
+          onClick={onToggleRipple}
+        >
+          🌊
+        </button>
+        <span className="toolbar-sep" />
+        <button title="Adicionar marcador no cursor" onClick={() => onAddMarker(playhead)}>
+          🚩
+        </button>
         <span className="toolbar-sep" />
         <button title="Reduzir zoom" onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z / 1.3))}>
           −
@@ -387,6 +491,38 @@ export function Timeline({
             {ticks.map((t) => (
               <div key={t} className="ruler-tick" style={{ left: t * PX_PER_SECOND }}>
                 {t % 5 === 0 && <span>{formatTime(t)}</span>}
+              </div>
+            ))}
+            {markers.map((marker) => (
+              <div
+                key={marker.id}
+                className="timeline-marker"
+                style={{ left: marker.time * PX_PER_SECOND }}
+                title={marker.label}
+                onPointerDown={(e) => handleMarkerPointerDown(e, marker)}
+                onPointerMove={handleMarkerPointerMove}
+                onPointerUp={handleMarkerPointerUp}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSeek(marker.time);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  const next = window.prompt("Nome do marcador", marker.label);
+                  if (next != null) onRenameMarker(marker.id, next.trim() || marker.label);
+                }}
+              >
+                <span className="timeline-marker-flag">🚩</span>
+                <button
+                  className="timeline-marker-delete"
+                  title="Remover marcador"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteMarker(marker.id);
+                  }}
+                >
+                  ×
+                </button>
               </div>
             ))}
           </div>
@@ -490,39 +626,80 @@ export function Timeline({
               onDragOver={handleRowDragOver}
               onDrop={(e) => handleRowDrop(e, track)}
             >
-              {track.segments.map((segment) => {
-                const asset = assets.find((a) => a.id === segment.assetId);
-                const left = segment.start * PX_PER_SECOND;
-                const width = Math.max(segmentDuration(segment) * PX_PER_SECOND, 4);
-                const selected = segment.id === selectedSegmentId;
-                return (
-                  <div
-                    key={segment.id}
-                    className={`clip-block clip-${segment.kind}${selected ? " selected" : ""}`}
-                    style={{ left, width }}
-                    onPointerDown={(e) => handleSegmentPointerDown(e, segment, track)}
-                    onPointerMove={handleSegmentPointerMove}
-                    onPointerUp={handleSegmentPointerUp}
-                  >
-                    <div
-                      className="trim-handle trim-handle-left"
-                      onPointerDown={(e) => handleHandlePointerDown(e, segment, "in")}
-                      onPointerMove={handleHandlePointerMove}
-                      onPointerUp={handleHandlePointerUp}
-                    />
-                    <span className="clip-label">
-                      {kindIcon(segment.kind)}
-                      {segment.kind === "text" ? (segment.text?.content || "Texto") : (asset?.name ?? segment.assetId)}
-                    </span>
-                    <div
-                      className="trim-handle trim-handle-right"
-                      onPointerDown={(e) => handleHandlePointerDown(e, segment, "out")}
-                      onPointerMove={handleHandlePointerMove}
-                      onPointerUp={handleHandlePointerUp}
-                    />
-                  </div>
-                );
-              })}
+              {(() => {
+                const sorted = [...track.segments].sort((a, b) => a.start - b.start);
+                return track.segments.map((segment) => {
+                  const asset = assets.find((a) => a.id === segment.assetId);
+                  const left = segment.start * PX_PER_SECOND;
+                  const width = Math.max(segmentDuration(segment) * PX_PER_SECOND, 4);
+                  const selected = segment.id === selectedSegmentId;
+                  const multiSelected = multiSelectedIds.includes(segment.id);
+                  const sortedIndex = sorted.findIndex((s) => s.id === segment.id);
+                  const next = sorted[sortedIndex + 1];
+                  const isAdjacentToNext = next && Math.abs(segmentEnd(segment) - next.start) < 0.05;
+                  return (
+                    // The transition button sits just outside the clip's right edge, so it
+                    // lives in this unclipped wrapper rather than inside .clip-block (which
+                    // has overflow:hidden and would clip/un-clickable half of it).
+                    <div key={segment.id} className="clip-slot" style={{ left, width }}>
+                      <div
+                        className={`clip-block clip-${segment.kind}${selected ? " selected" : ""}${multiSelected ? " multi-selected" : ""}`}
+                        onPointerDown={(e) => handleSegmentPointerDown(e, segment, track)}
+                        onPointerMove={handleSegmentPointerMove}
+                        onPointerUp={handleSegmentPointerUp}
+                      >
+                        <div
+                          className="trim-handle trim-handle-left"
+                          onPointerDown={(e) => handleHandlePointerDown(e, segment, "in")}
+                          onPointerMove={handleHandlePointerMove}
+                          onPointerUp={handleHandlePointerUp}
+                        />
+                        {asset && thumbnails[asset.id] && (
+                          <img className="clip-thumb" src={thumbnails[asset.id]} alt="" draggable={false} />
+                        )}
+                        {asset && waveforms[asset.id] && asset.duration > 0 && (() => {
+                          const peaks = waveforms[asset.id];
+                          const n = peaks.length;
+                          const fromIdx = Math.max(0, Math.floor((segment.inPoint / asset.duration) * n));
+                          const toIdx = Math.min(n, Math.ceil((segment.outPoint / asset.duration) * n));
+                          const slice = peaks.slice(fromIdx, Math.max(fromIdx + 2, toIdx));
+                          return (
+                            <svg className="clip-waveform" viewBox="0 0 100 40" preserveAspectRatio="none">
+                              <path d={waveformPath(slice)} fill="rgba(255,255,255,0.35)" />
+                            </svg>
+                          );
+                        })()}
+                        <span className="clip-label">
+                          {kindIcon(segment.kind)}
+                          {segment.kind === "text" ? (segment.text?.content || "Texto") : (asset?.name ?? segment.assetId)}
+                        </span>
+                        <div
+                          className="trim-handle trim-handle-right"
+                          onPointerDown={(e) => handleHandlePointerDown(e, segment, "out")}
+                          onPointerMove={handleHandlePointerMove}
+                          onPointerUp={handleHandlePointerUp}
+                        />
+                      </div>
+                      {isAdjacentToNext && (
+                        <button
+                          className="transition-add-button"
+                          title="Adicionar transição (fade) entre os clipes"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const input = window.prompt("Duração da transição (segundos)", "0.5");
+                            if (input == null) return;
+                            const dur = Number(input);
+                            if (Number.isFinite(dur) && dur > 0) onAddTransition(segment.id, next.id, dur);
+                          }}
+                        >
+                          ⇄
+                        </button>
+                      )}
+                    </div>
+                  );
+                });
+              })()}
             </div>
           </div>
         ))}
@@ -535,6 +712,9 @@ export function Timeline({
         </div>
         <div className="playhead" style={{ left: HEADER_WIDTH + playhead * PX_PER_SECOND }} />
         {snapGuide != null && <div className="snap-guide" style={{ left: HEADER_WIDTH + snapGuide * PX_PER_SECOND }} />}
+        {markers.map((marker) => (
+          <div key={marker.id} className="marker-guide" style={{ left: HEADER_WIDTH + marker.time * PX_PER_SECOND }} />
+        ))}
       </div>
     </div>
   );

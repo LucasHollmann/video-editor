@@ -1,5 +1,5 @@
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useRef, useState } from "react";
-import type { Asset, KeyframePreset, KeyframePresetConflict, Segment, TextAlign, TextStyle, Transform } from "../types";
+import { type Asset, type KeyframePreset, type KeyframePresetConflict, type Segment, type TextAlign, type TextStyle, type Transform, segmentDuration } from "../types";
 import { KeyframePresetModal } from "./KeyframePresetModal";
 
 interface Props {
@@ -7,6 +7,7 @@ interface Props {
   asset: Asset | null;
   effectiveTransform: Transform | null;
   effectiveVolume: number | null;
+  effectiveText: string | null;
   projectWidth: number;
   projectHeight: number;
   currentLocalTime: number | null;
@@ -14,7 +15,9 @@ interface Props {
   onSeek: (time: number) => void;
   onChangeTransform: (id: string, patch: Partial<Transform>) => void;
   onChangeVolume: (id: string, volume: number) => void;
+  onChangeSpeed: (id: string, speed: number) => void;
   onChangeText: (id: string, patch: Partial<TextStyle>) => void;
+  onChangeTextContent: (id: string, content: string) => void;
   onSplitAudio: (id: string) => void;
   onChangeDuration: (id: string, outPoint: number) => void;
   onChangeStart: (id: string, start: number) => void;
@@ -48,6 +51,7 @@ export function SegmentInspector({
   asset,
   effectiveTransform,
   effectiveVolume,
+  effectiveText,
   projectWidth,
   projectHeight,
   currentLocalTime,
@@ -55,7 +59,9 @@ export function SegmentInspector({
   onSeek,
   onChangeTransform,
   onChangeVolume,
+  onChangeSpeed,
   onChangeText,
+  onChangeTextContent,
   onSplitAudio,
   onChangeDuration,
   onChangeStart,
@@ -87,7 +93,8 @@ export function SegmentInspector({
   const hasRotation = segment.kind === "video" || segment.kind === "image";
   const hasAudio = segment.kind === "video" || segment.kind === "audio";
   const hasNaturalSize = Boolean(asset?.width && asset?.height);
-  const duration = segment.outPoint - segment.inPoint;
+  const speed = segment.speed || 1;
+  const duration = segmentDuration(segment);
 
   const sortedKeyframes = [...segment.keyframes].sort((a, b) => a.time - b.time);
   const activeKeyframe = selectedKeyframeId ? (sortedKeyframes.find((k) => k.id === selectedKeyframeId) ?? null) : null;
@@ -152,7 +159,12 @@ export function SegmentInspector({
 
       <Section title="Início e duração">
         {numberField("Início (s)", segment.start, (v) => onChangeStart(segment.id, v), 0.1)}
-        {numberField("Duração (s)", duration, (v) => onChangeDuration(segment.id, segment.inPoint + Math.max(0.1, v)), 0.1)}
+        {numberField(
+          "Duração (s)",
+          duration,
+          (v) => onChangeDuration(segment.id, segment.inPoint + Math.max(0.1, v) * speed),
+          0.1,
+        )}
       </Section>
 
       {segment.kind === "text" && segment.text && (
@@ -161,12 +173,19 @@ export function SegmentInspector({
           <div className="inspector-row">
             <textarea
               className="text-content-input"
-              value={segment.text.content}
+              value={effectiveText ?? segment.text.content}
               placeholder="Digite o texto..."
-              onChange={(e) => onChangeText(segment.id, { content: e.target.value })}
+              onChange={(e) => onChangeTextContent(segment.id, e.target.value)}
             />
           </div>
-          <span className="inspector-hint">Quebras de linha (Enter) são respeitadas na exportação; o texto não quebra linha sozinho.</span>
+          <span className="inspector-hint">
+            Quebras de linha (Enter) são respeitadas na exportação; o texto não quebra linha sozinho.
+            {activeKeyframe
+              ? " Editando o texto deste keyframe — ele muda só a partir daqui."
+              : segment.keyframes.length > 0
+                ? " Este segmento já é animado: editar o texto agora cria um novo keyframe no instante atual."
+                : ""}
+          </span>
           <div className="inspector-row">
             <label className="inspector-field">
               <span>Cor</span>
@@ -229,14 +248,14 @@ export function SegmentInspector({
             {sortedKeyframes.map((k) => (
               <button
                 key={k.id}
-                className={`keyframe-marker${k.id === selectedKeyframeId ? " selected" : ""}`}
+                className={`keyframe-marker${k.id === selectedKeyframeId ? " selected" : ""}${k.text != null ? " has-text" : ""}`}
                 style={{ left: `${duration > 0 ? Math.min(Math.max((k.time / duration) * 100, 0), 100) : 0}%` }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   onSelectKeyframe(k.id);
                 }}
-                title={`t = ${k.time.toFixed(2)}s`}
+                title={k.text != null ? `t = ${k.time.toFixed(2)}s — texto: "${k.text}"` : `t = ${k.time.toFixed(2)}s`}
               />
             ))}
           </div>
@@ -324,6 +343,30 @@ export function SegmentInspector({
               Separar áudio em nova camada
             </button>
           )}
+        </div>
+      )}
+
+      {hasAudio && (
+        <div className="inspector-section">
+          <div className="inspector-section-title">Velocidade</div>
+          <div className="inspector-row">
+            {numberField("Velocidade (x)", segment.speed || 1, (v) => onChangeSpeed(segment.id, v), 0.25)}
+          </div>
+          <div className="inspector-row quick-actions">
+            <button className={(segment.speed || 1) === 0.5 ? "selected" : ""} onClick={() => onChangeSpeed(segment.id, 0.5)}>
+              0.5x
+            </button>
+            <button className={(segment.speed || 1) === 1 ? "selected" : ""} onClick={() => onChangeSpeed(segment.id, 1)}>
+              1x
+            </button>
+            <button className={(segment.speed || 1) === 1.5 ? "selected" : ""} onClick={() => onChangeSpeed(segment.id, 1.5)}>
+              1.5x
+            </button>
+            <button className={(segment.speed || 1) === 2 ? "selected" : ""} onClick={() => onChangeSpeed(segment.id, 2)}>
+              2x
+            </button>
+          </div>
+          <span className="inspector-hint">Altera a velocidade de reprodução; a duração na timeline se ajusta sozinha.</span>
         </div>
       )}
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { type KeyframePreset, type Segment, buildKeyframePreset } from "./types";
+import { BUILTIN_KEYFRAME_PRESETS, type KeyframePreset, type Segment, buildKeyframePreset } from "./types";
 
 const STORAGE_KEY = "video-editor.keyframe-presets";
 
@@ -17,22 +17,23 @@ function loadPresets(): KeyframePreset[] {
 }
 
 export function useKeyframePresets() {
-  const [presets, setPresets] = useState<KeyframePreset[]>(() => loadPresets());
+  const [userPresets, setUserPresets] = useState<KeyframePreset[]>(() => loadPresets());
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(presets));
-  }, [presets]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(userPresets));
+  }, [userPresets]);
 
   const savePreset = useCallback((name: string, segment: Segment) => {
     const preset = buildKeyframePreset(segment, name);
     if (!preset) return null;
-    setPresets((list) => [...list, preset]);
+    setUserPresets((list) => [...list, preset]);
     return preset;
   }, []);
 
   const deletePreset = useCallback((id: string) => {
-    setPresets((list) => list.filter((p) => p.id !== id));
+    setUserPresets((list) => list.filter((p) => p.id !== id));
   }, []);
 
+  const presets = [...BUILTIN_KEYFRAME_PRESETS, ...userPresets];
   return { presets, savePreset, deletePreset };
 }

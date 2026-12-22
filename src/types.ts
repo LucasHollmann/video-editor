@@ -88,6 +88,10 @@ export interface TransformKeyframe {
   opacity: number;
   rotation: number;
   volume: number;
+  // Only meaningful for text segments: an override of the displayed content
+  // from this keyframe's time onward — a step change, not interpolated (text
+  // can't be blended between two values). See resolveTextContent.
+  text?: string;
 }
 
 // Controls how width/height are edited for a visual segment. `lockAspectRatio`
@@ -114,6 +118,7 @@ export interface Segment {
   sizeMode: SizeMode; // meaningful for video/image
   keyframes: TransformKeyframe[];
   volume: number; // 0..1, meaningful for video/audio
+  speed: number; // playback speed multiplier, meaningful for video/audio; 1 = normal
   text?: TextStyle; // present only when kind === "text"
 }
 
@@ -123,6 +128,14 @@ export interface Track {
   segments: Segment[];
   muted: boolean;
   solo: boolean;
+}
+
+// A named point on the timeline (not tied to any track), for navigation only —
+// it has no effect on export.
+export interface Marker {
+  id: string;
+  time: number;
+  label: string;
 }
 
 export function fullFrameTransform(projectWidth: number, projectHeight: number): Transform {
@@ -171,8 +184,11 @@ export function defaultSizingForAsset(
   };
 }
 
+// inPoint/outPoint are source-time (seconds of the asset); speed
+// compresses/stretches that range into less/more timeline time. At speed 1
+// this is exactly the old (outPoint - inPoint).
 export function segmentDuration(segment: Segment): number {
-  return segment.outPoint - segment.inPoint;
+  return (segment.outPoint - segment.inPoint) / (segment.speed || 1);
 }
 
 export function segmentEnd(segment: Segment): number {
@@ -203,7 +219,58 @@ export interface KeyframePreset {
   id: string;
   name: string;
   steps: KeyframePresetStep[];
+  builtin?: boolean; // ships with the app — not user-deletable, not persisted
 }
+
+function step(partial: Partial<KeyframePresetStep> & { time: number }): KeyframePresetStep {
+  return { dx: 0, dy: 0, dwidth: 0, dheight: 0, dopacity: 0, drotation: 0, dvolume: 0, ...partial };
+}
+
+// A small starter library so the preset system is useful immediately. All are
+// "entrance" animations anchored to the segment's start (time 0) — an "exit"
+// preset would need to anchor to the segment's *end*, which varies per
+// segment, so that's left to transitions/user-made presets instead.
+export const BUILTIN_KEYFRAME_PRESETS: KeyframePreset[] = [
+  {
+    id: "builtin-fade-in",
+    name: "Fade in (0.5s)",
+    builtin: true,
+    steps: [step({ time: 0, dopacity: -1 }), step({ time: 0.5, dopacity: 1 })],
+  },
+  {
+    id: "builtin-slide-in-left",
+    name: "Deslizar da esquerda (0.5s)",
+    builtin: true,
+    steps: [step({ time: 0, dx: -300 }), step({ time: 0.5, dx: 300 })],
+  },
+  {
+    id: "builtin-slide-in-right",
+    name: "Deslizar da direita (0.5s)",
+    builtin: true,
+    steps: [step({ time: 0, dx: 300 }), step({ time: 0.5, dx: -300 })],
+  },
+  {
+    id: "builtin-slide-in-top",
+    name: "Deslizar de cima (0.5s)",
+    builtin: true,
+    steps: [step({ time: 0, dy: -300 }), step({ time: 0.5, dy: 300 })],
+  },
+  {
+    id: "builtin-slide-in-bottom",
+    name: "Deslizar de baixo (0.5s)",
+    builtin: true,
+    steps: [step({ time: 0, dy: 300 }), step({ time: 0.5, dy: -300 })],
+  },
+  {
+    id: "builtin-zoom-in",
+    name: "Zoom in (0.5s)",
+    builtin: true,
+    steps: [
+      step({ time: 0, dwidth: -80, dheight: -80, dx: 40, dy: 40, dopacity: -1 }),
+      step({ time: 0.5, dwidth: 80, dheight: 80, dx: -40, dy: -40, dopacity: 1 }),
+    ],
+  },
+];
 
 // Returns null when the segment has no keyframes to capture a pattern from.
 export function buildKeyframePreset(segment: Segment, name: string): KeyframePreset | null {
@@ -427,4 +494,20 @@ export function resolveVolume(segment: Segment, localTime: number): number {
     }
   }
   return last.volume;
+}
+
+// Resolves the text segment's displayed content at a given local time: the
+// base text (from the Texto section) until the first keyframe that overrides
+// it, then each override's content until the next one. Unlike transform/volume,
+// this is a step function — text can't be interpolated — so it starts from the
+// base text rather than the first keyframe's value.
+export function resolveTextContent(segment: Segment, localTime: number): string {
+  const base = segment.text?.content ?? "";
+  const overrides = segment.keyframes.filter((k) => k.text != null).sort((a, b) => a.time - b.time);
+  let active = base;
+  for (const k of overrides) {
+    if (k.time > localTime) break;
+    active = k.text as string;
+  }
+  return active;
 }

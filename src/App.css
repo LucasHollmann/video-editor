@@ -266,6 +266,20 @@ body {
   cursor: grabbing;
 }
 
+.asset-item-icon {
+  flex-shrink: 0;
+  width: 20px;
+  text-align: center;
+}
+
+.asset-item-thumb {
+  flex-shrink: 0;
+  width: 32px;
+  height: 20px;
+  object-fit: cover;
+  border-radius: 2px;
+}
+
 .asset-item-name {
   flex: 1;
   overflow: hidden;
@@ -863,6 +877,11 @@ body {
   border-color: #ffd28a;
 }
 
+.keyframe-marker.has-text {
+  border-width: 2px;
+  border-color: #5bd98a;
+}
+
 .quick-actions button,
 .opacity-row button {
   background: #3a3b3e;
@@ -1159,10 +1178,16 @@ input[type="color"] {
   background: #1d2430;
 }
 
-.clip-block {
+.clip-slot {
   position: absolute;
   top: 6px;
   bottom: 6px;
+}
+
+.clip-block {
+  position: relative;
+  width: 100%;
+  height: 100%;
   background: #3a5fd9;
   border: 2px solid #5b7ce8;
   border-radius: 4px;
@@ -1191,6 +1216,36 @@ input[type="color"] {
   border-color: #ffb648;
 }
 
+.clip-block.multi-selected {
+  border-color: #5bd9d9;
+  box-shadow: 0 0 0 1px #5bd9d9;
+}
+
+.transition-add-button {
+  position: absolute;
+  top: 50%;
+  right: -9px;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid #5b7ce8;
+  background: #1d2430;
+  color: #e8ecf5;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 5;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.clip-slot:hover .transition-add-button {
+  display: flex;
+}
+
 .clip-label {
   flex: 1;
   padding: 0 10px;
@@ -1198,6 +1253,23 @@ input[type="color"] {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.clip-thumb {
+  flex-shrink: 0;
+  width: 28px;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+.clip-waveform {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
 }
 
@@ -1231,6 +1303,50 @@ input[type="color"] {
   background: #5bc88a;
   pointer-events: none;
   z-index: 4;
+}
+
+.marker-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 90, 90, 0.5);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.timeline-marker {
+  position: absolute;
+  top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  cursor: grab;
+  z-index: 6;
+  transform: translateX(-2px);
+}
+
+.timeline-marker-flag {
+  font-size: 12px;
+  filter: drop-shadow(0 0 2px #000);
+}
+
+.timeline-marker-delete {
+  display: none;
+  width: 12px;
+  height: 12px;
+  line-height: 10px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: #cc3a3a;
+  color: #fff;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.timeline-marker:hover .timeline-marker-delete {
+  display: block;
 }
 
 .toast-stack {

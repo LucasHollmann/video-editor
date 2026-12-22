@@ -1,4 +1,4 @@
-import type { Asset, SegmentKind, Track } from "../types";
+import { type Asset, type SegmentKind, type Track, segmentDuration } from "../types";
 
 interface Props {
   tracks: Track[];
@@ -47,7 +47,7 @@ export function SegmentsPanel({ tracks, assets, selectedSegmentId, onSelect }: P
             </span>
             <span className="segment-row-track">{track.name}</span>
             <span className="segment-row-time">
-              {formatTime(segment.start)} – {formatTime(segment.start + (segment.outPoint - segment.inPoint))}
+              {formatTime(segment.start)} – {formatTime(segment.start + segmentDuration(segment))}
             </span>
           </div>
         ))}

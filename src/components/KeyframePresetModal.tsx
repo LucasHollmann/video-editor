@@ -80,11 +80,13 @@ export function KeyframePresetModal({ presets, getConflicts, onApply, onDelete, 
                 <span className="keyframe-preset-name" title={preset.name}>
                   {preset.name}
                 </span>
-                <span className="keyframe-preset-steps">{preset.steps.length} keyframe(s)</span>
+                <span className="keyframe-preset-steps">{preset.builtin ? "padrão" : `${preset.steps.length} keyframe(s)`}</span>
                 <button onClick={() => requestApply(preset.id)}>Aplicar</button>
-                <button className="keyframe-preset-delete" onClick={() => onDelete(preset.id)} title="Remove este preset">
-                  ×
-                </button>
+                {!preset.builtin && (
+                  <button className="keyframe-preset-delete" onClick={() => onDelete(preset.id)} title="Remove este preset">
+                    ×
+                  </button>
+                )}
               </div>
             ))}
           </div>
